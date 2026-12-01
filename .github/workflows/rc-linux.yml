@@ -1,0 +1,159 @@
+# Fork-only: Linux x86_64 release-candidate build. Never goes upstream (it lives on the fork's main
+# because workflow_dispatch only finds workflows on the default branch). Mirrors the linux job of
+# storytold/craft-common-actions release.yml, without signing, aarch64, credits refresh or the
+# release environment.
+#
+#   gh workflow run rc-linux.yml -R <fork> --ref main -f ref=rc/<name> -f version=<x.y.z-rc.N>
+name: RC Linux build
+run-name: RC Linux build of ${{ inputs.ref }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or SHA to build, e.g. rc/perf-1"
+        type: string
+        required: true
+      version:
+        description: "Version to stamp, e.g. 0.2.0-rc.1 (empty: Cargo.toml)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  # release.yml's gate: an RC holds other people's PRs. ubuntu-latest for Python 3.11's tomllib.
+  git-sources:
+    name: Git dependencies come from storytold
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Git dependencies come from storytold
+        run: |
+          set -euo pipefail
+          test -f Cargo.lock || { echo "Cargo.lock is missing"; exit 1; }
+          python3 - <<'PY'
+          import os, sys, tomllib
+          for path in (".cargo/config", ".cargo/config.toml"):
+              if not os.path.exists(path):
+                  continue
+              config = tomllib.load(open(path, "rb"))
+              replaced = [name for name, source in config.get("source", {}).items()
+                          if isinstance(source, dict) and "replace-with" in source]
+              if replaced or "patch" in config or "paths" in config:
+                  print(f"{path} replaces, patches or overrides a source")
+                  sys.exit(1)
+          PY
+          cargo metadata --locked --format-version 1 > /dev/null
+          python3 - <<'PY'
+          import sys, tomllib
+          lock = tomllib.load(open("Cargo.lock", "rb"))
+          bad = sorted({p["source"] for p in lock.get("package", [])
+                        if p.get("source", "").startswith("git+")
+                        and not p["source"].startswith("git+https://github.com/storytold/")})
+          if bad:
+              print("Git dependencies outside github.com/storytold:", *bad, sep="\n")
+              sys.exit(1)
+          PY
+
+  linux:
+    name: Linux x86_64
+    needs: git-sources
+    # 22.04 like the release job, so the AppImage runs on distros with an older glibc.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      # Read from the built ref's release.yml, so the fonts follow whatever the RC pins.
+      - id: fonts
+        name: craft-fonts pin
+        run: |
+          set -euo pipefail
+          ref=$(sed -n 's/^ *craft-fonts-ref: *\([0-9a-f]\{40\}\).*/\1/p' .github/workflows/release.yml | head -n1)
+          test -n "$ref" || { echo "no craft-fonts-ref in release.yml"; exit 1; }
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      # The version input (or Cargo.toml's), today's date and the built commit, not the fork's main.
+      - id: v
+        name: Resolve version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION#v}"
+          if [ -z "$version" ]; then
+            version=$(awk '/^\[/ { p = ($0 == "[workspace.package]"); next } p && $1 == "version" { gsub(/[" ]/, "", $3); print $3; exit }' Cargo.toml)
+          fi
+          test -n "$version" || { echo "no version"; exit 1; }
+          {
+            echo "version=$version"
+            echo "date=$(date -u +%Y-%m-%d)"
+            echo "sha=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+      - name: Export the app's build variables
+        uses: storytold/craft-common-actions/actions/export-app-build-env@main
+        with:
+          app-name: lightcraft
+          version: ${{ steps.v.outputs.version }}
+          date: ${{ steps.v.outputs.date }}
+          sha: ${{ steps.v.outputs.sha }}
+      - name: Check out craft-fonts
+        uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+        with:
+          ref: ${{ steps.fonts.outputs.ref }}
+      - name: Check out craft-i18n
+        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - uses: storytold/craft-common-actions/actions/install-linux-deps@main
+        with:
+          deb-arch: amd64
+          nfpm-version: "2.47.0"
+      - id: rust
+        uses: storytold/craft-common-actions/actions/rust-channel@main
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          targets: ${{ steps.rust.outputs.targets }}
+          components: ${{ steps.rust.outputs.components }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: rc-linux-x86_64
+      - name: Apply version override
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: cargo xtask version set "$VERSION"
+      # packaging/env.sh reads the version from Cargo.toml; LIGHTCRAFT_BUILD_SHA/_DATE come from above.
+      - name: Build and package (AppImage, deb, rpm, tar.gz)
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+          CRAFT_FONTS_REQUIRED: "1"
+        run: packaging/linux/package.sh
+      - name: Check the packages
+        run: |
+          set -euo pipefail
+          dpkg-deb --info dist/release/*.deb || true
+          dpkg-deb --contents dist/release/*.deb | grep -E 'usr/bin/|metainfo|applications' || true
+          found=0
+          for appimage in dist/release/*.AppImage; do
+            [ -f "$appimage" ] || continue
+            found=1
+            chmod +x "$appimage"
+            APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --version
+          done
+          test "$found" = 1 || { echo "no AppImage in dist/release"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rc-linux-x86_64
+          path: dist/release/*
+          if-no-files-found: error

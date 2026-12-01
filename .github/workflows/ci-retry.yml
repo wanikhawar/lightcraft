@@ -1,0 +1,397 @@
+name: CI retry (failed parts only)
+
+# Fork-only: never goes upstream. After a ci.yml (Linux gate) or ci-windows.yml run fails and the
+# fix is pushed, this reruns only what failed against the fixed ref:
+# - Linux: the `cargo xtask ci` steps that failed or were skipped behind the failure (fmt, clippy,
+#   heif, parity, layers, assets, roots, wasm), and of the test step only the failed tests (exact
+#   names, from the workspace-wide test build like the gate's) plus the doctests that failed or
+#   never ran. A skipped test step reruns the whole test step.
+# - Windows: the failed tests; when none were listed (clippy or the build failed), the whole leg.
+# Point it at a failed ci-retry.yml run to retry again.
+#
+#   gh workflow run ci-retry.yml -R <fork> --ref main -f ref=<branch> -f failed_run=<run id>
+#
+# When a failure can't be narrowed (the test build did not compile, a timeout, a failed setup
+# job), the plan job fails and says so: run the full ci.yml then. A green retry covers only what
+# failed before; the PR's own CI still runs everything.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or commit to test (the fixed one)"
+        required: true
+      failed_run:
+        description: "Id of the failed ci.yml, ci-windows.yml or ci-retry.yml run"
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+run-name: "CI retry of ${{ inputs.failed_run }} on ${{ inputs.ref }}"
+
+jobs:
+  plan:
+    name: plan retry
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ inputs.failed_run }}
+        shell: python3 {0}
+        run: |
+          import json, os, re, sys, urllib.request
+
+          repo, run_id = os.environ["REPO"], os.environ["RUN"]
+          if not run_id.isdigit():
+              print(f"::error::failed_run must be a run id, got {run_id!r}")
+              sys.exit(1)
+
+          class NoAuthRedirect(urllib.request.HTTPRedirectHandler):
+              # A job log redirects to blob storage, which rejects GitHub's Authorization header.
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  new = super().redirect_request(req, fp, code, msg, headers, newurl)
+                  if new is not None:
+                      new.remove_header("Authorization")
+                  return new
+
+          opener = urllib.request.build_opener(NoAuthRedirect)
+
+          def api(path, raw=False):
+              req = urllib.request.Request(f"https://api.github.com/{path}", headers={
+                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              })
+              with opener.open(req, timeout=120) as r:
+                  body = r.read().decode("utf-8", "replace")
+              return body if raw else json.loads(body)
+
+          def die(msg):
+              print(f"::error::{msg}")
+              sys.exit(1)
+
+          run = api(f"repos/{repo}/actions/runs/{run_id}")
+          workflow = run["path"].split("@")[0].rsplit("/", 1)[-1]
+          if workflow not in ("ci.yml", "ci-windows.yml", "ci-retry.yml"):
+              die(f"run {run_id} is a {workflow} run, not ci.yml, ci-windows.yml or ci-retry.yml")
+          if run["status"] != "completed":
+              die(f"run {run_id} has not finished ({run['status']})")
+
+          jobs, page = [], 1
+          while True:
+              batch = api(f"repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}")["jobs"]
+              jobs += batch
+              if len(batch) < 100:
+                  break
+              page += 1
+
+          ansi = re.compile(r"(?:\x1b|\^\[)\[[0-9;]*m")
+          stamp = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ?")
+          step_fail = re.compile(r"^\s+FAIL\s+([\w-]+):")
+          step_skip = re.compile(r"^\s+skip\s+([\w-]+)\s*$")
+          # cargo test's per-binary markers, libtest's failed tests and cargo's rerun hint.
+          running = re.compile(r"^\s+(?:Running|Doc-tests)\s")
+          failed_test = re.compile(r"^test (\S+) \.\.\. FAILED\s*$")
+          rerun = re.compile(r"failed, to rerun pass `([^`]+)`")
+          spec_ok = re.compile(r"^-p [\w-]+ (?:--lib|--doc|--(?:bin|test) [\w-]+)$")
+          # Printed when the full doctests started (xtask ci) or a retry covered them.
+          doc_ran = ("$ cargo test --no-fail-fast --workspace --doc", "ci-retry: doctests covered")
+          # xtask ci's step order (xtask/src/ci.rs).
+          ORDER = ["fmt", "clippy", "heif", "test", "parity", "layers", "assets", "roots", "wasm"]
+
+          def read_log(job):
+              lines = api(f"repos/{repo}/actions/jobs/{job['id']}/logs", raw=True).splitlines()
+              return [stamp.sub("", ansi.sub("", l)) for l in lines]
+
+          def summary(lines):
+              """xtask ci's step results: failed and skipped step names, None without a summary."""
+              fails, skips, seen = set(), set(), False
+              for l in lines:
+                  if "CI summary:" in l:
+                      seen = True
+                  elif seen and (m := step_fail.match(l)):
+                      fails.add(m.group(1))
+                  elif seen and (m := step_skip.match(l)):
+                      skips.add(m.group(1))
+              return (fails, skips) if seen else None
+
+          def failures(lines):
+              """(rerun spec, failed test names) per failed test target; no names: rerun it whole."""
+              out, names = [], set()
+              for l in lines:
+                  if running.match(l):
+                      names = set()
+                  elif m := failed_test.match(l.strip()):
+                      names.add(m.group(1))
+                  elif m := rerun.search(l):
+                      out.append((m.group(1).strip(), names))
+                      names = set()
+              return out
+
+          def add_tests(w, found):
+              for spec, names in found:
+                  if not spec_ok.match(spec):
+                      return f"unexpected rerun hint `{spec}`"
+                  if spec.endswith(" --doc"):
+                      if w["doc"] != "ALL":
+                          w["doc"].add(spec.split()[1])
+                  elif not names or w["tests"].get(spec, ()) is None:
+                      w["tests"][spec] = None  # crashed or aborted: the whole target
+                  else:
+                      w["tests"].setdefault(spec, set()).update(names)
+              return None
+
+          linux = {"steps": set(), "full": False, "tests": {}, "doc": set()}
+          windows = {"full": False, "tests": {}, "doc": set()}
+          unhandled = []
+
+          for job in jobs:
+              if job["conclusion"] in ("success", "skipped", "neutral", None):
+                  continue
+              name = job["name"]
+              m = re.match(r"^(gate|gate-windows) / gate \((ubuntu-24\.04|windows-latest)\)", name)
+              if not m:
+                  unhandled.append(f"{name}: not a part this workflow can rerun")
+                  continue
+              lines = read_log(job)
+              if m.group(1) == "gate-windows":
+                  found = failures(lines)
+                  if found:
+                      if err := add_tests(windows, found):
+                          unhandled.append(f"{name}: {err}")
+                  elif any("Gate timed out" in l for l in lines):
+                      unhandled.append(f"{name}: timed out")
+                  else:
+                      windows["full"] = True  # clippy, the build or setup failed: the whole leg
+                  continue
+              s = summary(lines)
+              if not s or not (s[0] | s[1]):
+                  unhandled.append(f"{name}: no failed xtask CI step (timeout, crash, setup or lockfile failure)")
+                  continue
+              fails, skips = s
+              linux["steps"] |= (fails | skips) - {"test"}
+              if "test" in skips:
+                  linux["full"] = True
+              elif "test" in fails:
+                  found = failures(lines)
+                  if not found:
+                      unhandled.append(f"{name}: the test step failed but no failed test target was listed (build failure?)")
+                      continue
+                  if err := add_tests(linux, found):
+                      unhandled.append(f"{name}: {err}")
+                      continue
+                  if not any(any(d in l for d in doc_ran) for l in lines):
+                      linux["doc"] = "ALL"  # the doctests run after the unit tests pass
+
+          if unhandled:
+              die("can't narrow this run's failures; run the full ci.yml instead. " + "; ".join(unhandled))
+
+          def tests_entry(name, os_, w):
+              doc = w["doc"]
+              return {"name": name, "os": os_, "kind": "tests", "full": w["full"],
+                      "tests": json.dumps([{"spec": s, "names": sorted(n) if n else []} for s, n in sorted(w["tests"].items())]),
+                      "doc": "ALL" if w["full"] or doc == "ALL" else " ".join(sorted(doc))}
+
+          include = []
+          if linux["steps"]:
+              include.append({"name": "gate / gate (ubuntu-24.04) steps", "os": "ubuntu-24.04", "kind": "steps",
+                              "steps": " ".join(s for s in ORDER if s in linux["steps"])})
+          if linux["full"] or linux["tests"] or linux["doc"]:
+              include.append(tests_entry("gate / gate (ubuntu-24.04) tests", "ubuntu-24.04", linux))
+          if windows["full"]:
+              include.append({"name": "gate-windows / gate (windows-latest) full", "os": "windows-latest", "kind": "windows-full"})
+          elif windows["tests"]:
+              include.append(tests_entry("gate-windows / gate (windows-latest) tests", "windows-latest", windows))
+          if not include:
+              die(f"run {run_id} has no failed part to rerun")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(f"### Retrying the failed parts of run {run_id}\n\n")
+              for e in include:
+                  f.write(f"- **{e['name']}**")
+                  if e["kind"] == "steps":
+                      f.write(f": steps `{e['steps']}`")
+                  if e["kind"] == "tests":
+                      f.write(": the whole test step" if e["full"] else f": {len(json.loads(e['tests']))} test target(s)")
+                      if e["doc"]:
+                          f.write(f", doctests `{e['doc']}`")
+                  f.write("\n")
+                  if e["kind"] == "tests":
+                      for t in json.loads(e["tests"]):
+                          f.write(f"  - `{t['spec']}`: " + (", ".join(f"`{n}`" for n in t["names"]) or "all") + "\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("matrix=" + json.dumps({"include": include}) + "\n")
+
+  retry:
+    needs: plan
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_NET_RETRY: 10
+      RUST_BACKTRACE: 1
+      # ci-windows.yml's package set.
+      WINDOWS_PACKAGES: -p lightcraft-wincolor -p lightcraft-catalog -p lightcraft-engine -p lightcraft-ui-egui -p lightcraft -p lightcraft-cli
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Commit under test
+        id: fonts
+        shell: bash
+        run: |
+          echo "::notice::Retrying run ${{ inputs.failed_run }}'s failed parts on $(git rev-parse HEAD)"
+          # The ref's own craft-fonts pin, as its ci.yml passes it to the gate.
+          echo "ref=$(sed -n 's/^ *craft-fonts-ref: *\([0-9a-f]\{40\}\).*/\1/p' .github/workflows/ci.yml | head -n1)" >> "$GITHUB_OUTPUT"
+
+      # The gate's own setup action, with ci.yml's (Linux) or ci-windows.yml's (Windows) inputs.
+      - name: Setup
+        uses: storytold/craft-common-actions/actions/gate-setup@main
+        with:
+          craft-fonts-ref: ${{ steps.fonts.outputs.ref }}
+          packages: >-
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
+            libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+            libgl1-mesa-dev libdbus-1-dev
+          targets: ${{ runner.os == 'Linux' && 'wasm32-unknown-unknown' || '' }}
+          tools: ""
+          dev-debug: line-tables-only
+          cache-version: v2
+          cache-job: ci-retry-${{ matrix.kind }}
+          cache-save: true
+          writes: true
+
+      # Each step runs even when an earlier one failed, so the retry reports every failure, and
+      # prints xtask's `CI summary:` lines so a failed retry can itself be retried. The commands
+      # are xtask ci's (xtask/src/ci.rs).
+      - name: Steps
+        if: matrix.kind == 'steps'
+        shell: bash
+        env:
+          STEPS: ${{ matrix.steps }}
+          RUST_TEST_THREADS: "4"
+        run: |
+          step() {
+            case "$1" in
+              fmt) cargo fmt --all -- --check ;;
+              clippy)
+                cargo clippy --workspace --all-targets --keep-going -- -D warnings &&
+                  cargo clippy -p lightcraft-gpu --features denoise,sam --all-targets --keep-going -- -D warnings ;;
+              heif)
+                cargo clippy -p lightcraft-codecs --features heif --all-targets -- -D warnings &&
+                  cargo test --no-fail-fast -p lightcraft-codecs --features lightcraft-codecs/heif --lib --bins --tests &&
+                  cargo test --no-fail-fast -p lightcraft-engine --lib --features lightcraft-codecs/heif heic ;;
+              parity | layers | assets | roots | wasm) cargo xtask "$1" ;;
+              *) echo "unknown step $1"; return 1 ;;
+            esac
+          }
+          failed=()
+          for s in $STEPS; do
+            echo "=== ci-retry: $s ==="
+            step "$s" || failed+=("$s")
+          done
+          echo
+          echo "CI summary:"
+          for f in "${failed[@]}"; do echo "  FAIL  $f: see above"; done
+          [ ${#failed[@]} -eq 0 ] || exit 1
+
+      # The failed test targets of the gate's test build (`--workspace` on Linux, ci-windows.yml's
+      # packages on Windows), each run with only its failed tests, as xtask ci --quick runs them.
+      - name: Failed tests and doctests
+        if: matrix.kind == 'tests'
+        shell: bash
+        env:
+          FULL: ${{ matrix.full }}
+          TESTS: ${{ matrix.tests }}
+          DOC: ${{ matrix.doc }}
+        run: |
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          "$py" - <<'PY'
+          import json, os, subprocess, sys
+          env = dict(os.environ)
+          if os.environ["RUNNER_OS"] == "Linux":
+              env.setdefault("RUST_TEST_THREADS", "4")  # as xtask ci
+              build = ["--workspace"]
+          else:
+              build = os.environ["WINDOWS_PACKAGES"].split()
+          targets = ["--lib", "--bins", "--tests"]
+          failed = []
+
+          def call(cmd, **kw):
+              print("$ " + " ".join(cmd), flush=True)
+              return subprocess.call(cmd, env=kw.pop("env", env), **kw)
+
+          if os.environ["FULL"] == "true":
+              if call(["cargo", "test", "--no-fail-fast", *build, *targets]):
+                  failed.append("test")
+          elif tests := json.loads(os.environ["TESTS"] or "[]"):
+              meta = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps"]))
+              pkgs = {p["manifest_path"]: p["name"] for p in meta["packages"]}
+              cmd = ["cargo", "test", *build, "--no-run", "--message-format=json-render-diagnostics", *targets]
+              print("$ " + " ".join(cmd), flush=True)
+              out = subprocess.run(cmd, env=env, stdout=subprocess.PIPE)
+              exes = {}
+              for line in out.stdout.decode("utf-8", "replace").splitlines():
+                  try:
+                      msg = json.loads(line)
+                  except ValueError:
+                      continue
+                  if msg.get("reason") != "compiler-artifact" or not msg["profile"]["test"] or not msg.get("executable"):
+                      continue
+                  kind = msg["target"]["kind"][0]
+                  key = "--lib" if kind not in ("bin", "test") else f"--{kind} {msg['target']['name']}"
+                  pkg = pkgs.get(msg["manifest_path"])
+                  exes[f"-p {pkg} {key}"] = (msg["executable"], os.path.dirname(msg["manifest_path"]), pkg)
+              if out.returncode:
+                  print("error: the test build failed", flush=True)
+                  failed.append("test")
+              else:
+                  for t in tests:
+                      spec = t["spec"]
+                      if spec not in exes:
+                          print(f"error: no test binary for `{spec}`; test failed, to rerun pass `{spec}`", flush=True)
+                          failed.append("test")
+                          continue
+                      exe, cwd, pkg = exes[spec]
+                      run_env = dict(env, CARGO_MANIFEST_DIR=cwd, CARGO_PKG_NAME=pkg)
+                      sep = ";" if os.name == "nt" else ":"
+                      var = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
+                      run_env[var] = os.path.dirname(exe) + sep + run_env.get(var, "")
+                      print(f"     Running {spec} ({exe})", flush=True)
+                      args = ["--exact", *t["names"]] if t["names"] else []
+                      if call([exe, *args], cwd=cwd, env=run_env):
+                          print(f"error: test failed, to rerun pass `{spec}`", flush=True)
+                          failed.append("test")
+          doc = os.environ["DOC"]
+          if doc:
+              pkgs = ["--workspace"] if doc == "ALL" else [a for p in doc.split() for a in ("-p", p)]
+              if call(["cargo", "test", "--no-fail-fast", *pkgs, "--doc"]):
+                  failed.append("test")
+          print("ci-retry: doctests covered")
+          print("\nCI summary:")
+          if failed:
+              print("  FAIL  test: see above")
+          sys.exit(1 if failed else 0)
+          PY
+
+      - name: Windows leg (clippy and tests)
+        if: matrix.kind == 'windows-full'
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -ra pkgs <<< "$WINDOWS_PACKAGES"
+          cargo clippy "${pkgs[@]}" --all-targets --keep-going -- -D warnings
+          cargo test "${pkgs[@]}" --lib --bins --tests --no-fail-fast
