@@ -335,6 +335,47 @@ pub fn stopped_message(error: &str, log_file: Option<&str>) -> (String, String) 
     (tr("LightCraft stopped").to_string(), text)
 }
 
+/// The window notice after a start the graphics driver held up (issue #410): it never answered
+/// (`came_up` false: LightCraft was closed or killed meanwhile) or it answered after `seconds`.
+/// `renderer` is the one being started, `which` the one used now.
+pub fn window_blocked_message(renderer: &str, seconds: u64, came_up: bool, which: &str) -> String {
+    if came_up {
+        tr_format!(
+            "Last time the graphics driver took {seconds} s to start the GPU for the window. This is usually a driver setting \
+             (see docs/gpu-pipeline.md → Troubleshooting).",
+            seconds = seconds
+        )
+    } else {
+        tr_format!(
+            "Last time the graphics driver did not answer for {seconds} s while LightCraft started its window with {renderer}. \
+             LightCraft now draws its window with {which}. To choose another, start LightCraft with \
+             LIGHTCRAFT_GPU_BACKEND=dx12, vulkan, gl or glow (see docs/gpu-pipeline.md → Troubleshooting).",
+            seconds = seconds,
+            renderer = renderer,
+            which = which
+        )
+    }
+}
+
+/// The message box shown on Windows when the graphics driver is slow to start the GPU for the
+/// window: title, text and the labels of its three buttons (keep waiting, use the basic renderer,
+/// quit), in the UI language.
+pub fn probe_slow_message(renderer: &str, seconds: u64) -> (String, String, String, String, String) {
+    let text = tr_format!(
+        "The graphics driver has not finished starting the GPU ({renderer}) after {seconds} s. This is usually a driver setting \
+         (see docs/gpu-pipeline.md → Troubleshooting).",
+        renderer = renderer,
+        seconds = seconds
+    );
+    (
+        tr("LightCraft is waiting for the graphics driver").to_string(),
+        text,
+        tr("Keep waiting").to_string(),
+        tr("Use the basic renderer").to_string(),
+        tr("Quit").to_string(),
+    )
+}
+
 /// Whether sentence case may upper-case `c`. Georgian has no case: upper-casing Mkhedruli would
 /// turn it into Mtavruli, a different (all-caps) script, so Georgian letters stay as written.
 pub fn capitalizes(c: char) -> bool {

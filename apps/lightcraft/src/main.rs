@@ -528,12 +528,23 @@ fn main() -> eframe::Result {
         prefs.as_ref().map_or_else(|| lightcraft_ui_egui::state::AppSettings::default().compose_window, |ui| ui.settings.compose_window)
             && std::env::var_os("WGPU_BACKEND").is_none();
     let win_files = std::sync::Arc::new(window_files(in_memory));
-    let window_gpu::Chosen { renderer, wgpu_options, which: window_renderer, notice: window_notice } = window_gpu::choose(&win_files, compose_window);
-    win_files.arm(window_renderer);
-    let win_files_app = win_files.clone();
     // the window came up: a failure after this is LightCraft stopping, not a start that failed
     let came_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let came_up_app = came_up.clone();
+    // the start ended without a window: the watchdog has nothing left to watch
+    let gave_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let init_began = std::time::Instant::now();
+    // before the renderer's device is created (the probe on Windows, eframe's own elsewhere): a driver
+    // that blocks there leaves a record for the next launch to explain (issue #410)
+    window_gpu::start_watchdog(win_files.clone(), came_up.clone(), gave_up.clone(), window_gpu::init_timeout_from_env());
+    let window_gpu::Chosen { renderer, wgpu_options, which: window_renderer, notice: window_notice, quit } =
+        window_gpu::choose(&win_files, compose_window);
+    if quit {
+        // left while the graphics driver was starting the GPU: the marker and the record stay, so the next start explains
+        return Ok(());
+    }
+    win_files.arm(window_renderer);
+    let win_files_app = win_files.clone();
     // Nightly session health: after the profile is validated and before the window loop, so an
     // interruption is recorded from the first frame. Stable and a --memory session write nothing.
     let (nightly_session, session_broken) = match nightly_session::Session::begin_with_health(
@@ -589,7 +600,7 @@ fn main() -> eframe::Result {
             options,
             Box::new(move |cc| {
                 // the window's renderer is up (eframe calls this after creating it)
-                win_files_app.started(window_renderer);
+                win_files_app.started(window_renderer, init_began.elapsed());
                 came_up_app.store(true, std::sync::atomic::Ordering::Relaxed);
                 let (mut session, mut problem) = open_session(in_memory, &launch, seed_demo && files.is_empty());
                 // AI masks: the SAM 3 checkpoint (facebook/sam3) in <config>/models/sam3, or LIGHTCRAFT_SAM3_DIR
@@ -702,6 +713,7 @@ fn main() -> eframe::Result {
             }),
         )
     }));
+    gave_up.store(true, std::sync::atomic::Ordering::Relaxed);
     if came_up.load(std::sync::atomic::Ordering::Relaxed) {
         // the window was up: a panic that escaped it now is LightCraft stopping, typically the
         // window's renderer after the graphics driver reset the GPU (issue #1337: egui-wgpu panics

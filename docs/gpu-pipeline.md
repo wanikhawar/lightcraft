@@ -51,6 +51,10 @@ Overrides (read once at launch):
   build doesn't contain (`gl`) is ignored with a warning.
 - else `WGPU_BACKEND` (wgpu's own variable, same names) — before #136 only the window honoured it,
   the compute device always used Vulkan + DX12 (+ Metal).
+- `LIGHTCRAFT_WINDOW_INIT_TIMEOUT=<seconds>` (default 20, `0` = off): how long the window's renderer
+  may take to start before LightCraft records that the graphics driver held it up (issue #410). The
+  next launch says so once. On Windows a start still waiting then asks whether to keep waiting, use
+  the basic renderer or quit.
 - `LIGHTCRAFT_GPU=0`: GPU rendering off for the process (the window is unaffected).
 - Both `LIGHTCRAFT_GPU=0` and `LIGHTCRAFT_GPU_BACKEND=off` also keep AI Denoise, the face models
   and the AI mask model (SAM 3 on Metal) on the CPU.
@@ -180,6 +184,13 @@ help. Set *Shader Cache Size* back to **Driver Default** (or any size); the sett
 is no per-program override. Other programs that create a DX12 or Vulkan device at startup hang the
 same way (PhotoCraft does). It is a driver issue: nothing in LightCraft itself
 walks the drive.
+LightCraft tells you when this happens (issue #410). A start that takes longer than
+`LIGHTCRAFT_WINDOW_INIT_TIMEOUT` seconds (20 by default) is recorded in `window-init.blocked` in the
+settings folder. On Windows a box then offers *Keep waiting*, *Use the basic renderer* (glow; the
+stuck driver call is left behind) or *Quit*. The next launch explains once: either "the graphics
+driver did not answer for N s" (the app was closed or killed meanwhile; the renderer is then
+chosen as after any failed start) or "the graphics driver took N s to start the GPU" (it came up
+in the end). Both are the driver setting above.
 
 ## Where it is used
 - `lightcraft_engine::media::develop` (called by every `RenderJob`): loupe / before / compare views,

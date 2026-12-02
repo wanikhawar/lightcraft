@@ -9,6 +9,14 @@
 //! - **Everywhere:** a marker file names the renderer being started and is removed once the
 //!   window's renderer is up. Left behind — the start died or panicked — the next launch tries that
 //!   renderer last; [`relaunch_after_failure`] starts that next launch right away.
+//! - **Everywhere:** a watchdog thread (`lc-window-watch`) waits for the window's renderer. If the
+//!   graphics driver has not let it come up after `LIGHTCRAFT_WINDOW_INIT_TIMEOUT` seconds (default
+//!   20, `0` = off; issue #410: a driver can block for minutes inside device creation), it writes
+//!   `window-init.blocked` (the renderer and the seconds waited) and logs. It interrupts nothing.
+//!   When the window does come up the file is rewritten as a slow start; the next launch reads and
+//!   removes it ([`Files::take_blocked`]) and tells the user once what happened.
+//! - **Windows:** a probe that has not returned by then asks the user: keep waiting, use the basic
+//!   (glow) renderer, or quit. The probe runs on its own thread (`lc-window-probe`) for that.
 //! - The renderer that worked is remembered (`<config>/window-renderer`, Windows only) and tried
 //!   first next time. `LIGHTCRAFT_GPU_BACKEND=dx12|vulkan|gl|glow` (or `WGPU_BACKEND`) forces one.
 
@@ -16,11 +24,18 @@ use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupExisting};
 use eframe::wgpu;
 use lightcraft_engine::gpu::backend::{self, Backends, WindowRenderer};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// Environment variable counting automatic relaunches after a failed start (bounds the chain).
 const RETRY_VAR: &str = "LIGHTCRAFT_WINDOW_RETRY";
 /// Never more relaunches than renderers to try.
 const MAX_RETRIES: u32 = 4;
+/// Environment variable: seconds the window's renderer may take before it is reported (0: never).
+const TIMEOUT_VAR: &str = "LIGHTCRAFT_WINDOW_INIT_TIMEOUT";
+/// How long the window's renderer may take to start before it is reported as blocked.
+const DEFAULT_INIT_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The window's renderer for this start.
 pub struct Chosen {
@@ -29,6 +44,34 @@ pub struct Chosen {
     pub which: WindowRenderer,
     /// For the user: the last start failed with another renderer, or one failed now.
     pub notice: Option<String>,
+    /// The user chose to quit while the graphics driver was starting: leave without a window.
+    pub quit: bool,
+}
+
+/// A start the graphics driver held up (`window-init.blocked`), as the next launch reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blocked {
+    /// The renderer being started (its name; not always one [`WindowRenderer::parse`] knows).
+    pub renderer: String,
+    /// Seconds the driver took (came up) or had taken when the start was last seen (did not).
+    pub seconds: u64,
+    /// The window did come up in the end.
+    pub came_up: bool,
+}
+
+/// How long the window's renderer may take, from the raw environment value: unset or unparsable is
+/// the default, `0` turns the watchdog off (`None`).
+pub fn init_timeout(raw: Option<&str>) -> Option<Duration> {
+    match raw.map(|r| r.trim().parse::<u64>()) {
+        Some(Ok(0)) => None,
+        Some(Ok(seconds)) => Some(Duration::from_secs(seconds)),
+        _ => Some(DEFAULT_INIT_TIMEOUT),
+    }
+}
+
+/// [`init_timeout`] of `LIGHTCRAFT_WINDOW_INIT_TIMEOUT`.
+pub fn init_timeout_from_env() -> Option<Duration> {
+    init_timeout(std::env::var(TIMEOUT_VAR).ok().as_deref())
 }
 
 /// Files under the settings folder (`None` dir: write nothing — `--memory`, `LIGHTCRAFT_NO_PREFS`).
@@ -42,6 +85,9 @@ impl Files {
     }
     fn marker(&self) -> Option<PathBuf> {
         self.dir.as_ref().map(|d| d.join("window-init.marker"))
+    }
+    fn blocked_file(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join("window-init.blocked"))
     }
     fn remembered(&self) -> Option<PathBuf> {
         self.dir.as_ref().map(|d| d.join("window-renderer"))
@@ -74,11 +120,60 @@ impl Files {
     pub fn arm(&self, r: WindowRenderer) {
         Self::write(self.marker(), r);
     }
-    /// The window's renderer is up: clear the marker and (Windows) remember it.
-    pub fn started(&self, r: WindowRenderer) {
+    /// The renderer named in the marker, if one is being started.
+    fn marker_name(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.marker()?).ok()?;
+        Some(text.trim().to_string()).filter(|n| !n.is_empty())
+    }
+    /// Record that the start is held up (or came up late), flushed to disk.
+    fn write_blocked(&self, b: &Blocked) {
+        let Some(p) = self.blocked_file() else { return };
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let state = if b.came_up { "came_up" } else { "blocked" };
+        let written = std::fs::File::create(&p).and_then(|mut f| {
+            std::io::Write::write_all(&mut f, format!("{} {} {state}\n", b.renderer, b.seconds).as_bytes())?;
+            f.sync_all()
+        });
+        if let Err(e) = written {
+            log::warn!("window: could not write {}: {e}", p.display());
+        }
+    }
+    fn read_blocked(&self) -> Option<Blocked> {
+        let text = std::fs::read_to_string(self.blocked_file()?).ok()?;
+        let mut parts = text.split_whitespace();
+        let renderer = parts.next()?.to_string();
+        let seconds = parts.next()?.parse().ok()?;
+        let came_up = match parts.next()? {
+            "came_up" => true,
+            "blocked" => false,
+            _ => return None,
+        };
+        Some(Blocked { renderer, seconds, came_up })
+    }
+    /// The last start was held up by the graphics driver (killed meanwhile, or slow), removing the
+    /// record so it is told once.
+    pub fn take_blocked(&self) -> Option<Blocked> {
+        let p = self.blocked_file()?;
+        let b = self.read_blocked();
+        let _ = std::fs::remove_file(p);
+        b
+    }
+    /// A blocked start came up after all with `renderer`, `total` after it began: the record says
+    /// so. Another renderer coming up (the user chose the basic one) leaves it as blocked.
+    fn settle_blocked(&self, renderer: &str, total: Duration) {
+        if let Some(b) = self.read_blocked().filter(|b| b.renderer == renderer) {
+            self.write_blocked(&Blocked { seconds: b.seconds.max(total.as_secs()), came_up: true, ..b });
+        }
+    }
+    /// The window's renderer is up, `elapsed` after the start began: clear the marker, (Windows)
+    /// remember the renderer, and turn a "blocked" record into a "slow start" one.
+    pub fn started(&self, r: WindowRenderer, elapsed: Duration) {
         if let Some(m) = self.marker() {
             let _ = std::fs::remove_file(m);
         }
+        self.settle_blocked(r.name(), elapsed);
         if cfg!(windows) {
             Self::write(self.remembered(), r);
         }
@@ -89,18 +184,132 @@ impl Files {
     }
 }
 
+/// Watch the window's start (issue #410). After `limit` without `came_up` it writes the "blocked"
+/// record and logs; it stops early when `came_up` or `gave_up` (the start ended without a window)
+/// is set, and never interrupts anything. `None` limit: no watchdog. The handle is for tests.
+pub fn start_watchdog(
+    files: Arc<Files>,
+    came_up: Arc<AtomicBool>,
+    gave_up: Arc<AtomicBool>,
+    limit: Option<Duration>,
+) -> Option<std::thread::JoinHandle<()>> {
+    let limit = limit?;
+    let began = Instant::now();
+    let watch = move || {
+        loop {
+            if came_up.load(Ordering::Relaxed) || gave_up.load(Ordering::Relaxed) {
+                return;
+            }
+            let left = limit.saturating_sub(began.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(100)));
+        }
+        // (the marker names the renderer being started, whichever the probe is on)
+        let renderer = files.marker_name().unwrap_or_else(|| "unknown".to_string());
+        let waited = began.elapsed();
+        log::warn!("window: the graphics driver has not let the {renderer} renderer start after {} s", waited.as_secs());
+        files.write_blocked(&Blocked { renderer: renderer.clone(), seconds: waited.as_secs(), came_up: false });
+        // it came up while this was written: settle the record
+        if came_up.load(Ordering::Relaxed) {
+            files.settle_blocked(&renderer, began.elapsed());
+        }
+    };
+    std::thread::Builder::new()
+        .name("lc-window-watch".into())
+        .spawn(watch)
+        .map_err(|e| log::warn!("window: could not start the start-up watchdog: {e}"))
+        .ok()
+}
+
+/// What [`within`] came back with.
+pub enum Within<T> {
+    /// It returned in time.
+    Done(T),
+    /// It had not returned by the limit; the receiver gets its result if it ever does.
+    Waited(std::sync::mpsc::Receiver<T>),
+    /// Its thread ended without a result (it panicked).
+    Lost,
+}
+
+/// Run `f` on a thread (`lc-window-probe`) and wait up to `limit` (`None`: for ever) for its result.
+/// The thread is never joined: a driver stuck inside `f` is left behind. If no thread can be
+/// started, `f` runs here.
+pub fn within<T: Send + 'static>(limit: Option<Duration>, f: impl FnOnce() -> T + Send + 'static) -> Within<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let slot = Arc::new(std::sync::Mutex::new(Some(f)));
+    let in_thread = slot.clone();
+    let spawned = std::thread::Builder::new().name("lc-window-probe".into()).spawn(move || {
+        let f = in_thread.lock().ok().and_then(|mut g| g.take());
+        if let Some(f) = f {
+            let _ = tx.send(f());
+        }
+    });
+    if let Err(e) = spawned {
+        log::warn!("window: could not start a probe thread ({e}); probing here");
+        let f = slot.lock().ok().and_then(|mut g| g.take());
+        return match f {
+            Some(f) => Within::Done(f()),
+            None => Within::Lost,
+        };
+    }
+    let got = match limit {
+        Some(l) => rx.recv_timeout(l),
+        None => rx.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected),
+    };
+    match got {
+        Ok(v) => Within::Done(v),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Within::Waited(rx),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Within::Lost,
+    }
+}
+
+/// The user's answer when the probe is slow.
+enum Wait {
+    Keep,
+    Basic,
+    Quit,
+}
+
+/// Tell the user the graphics driver is slow to start the GPU and ask what to do. No dialog (keep
+/// waiting) in unit tests or with `LIGHTCRAFT_NO_PREFS` (tests, scripts), as `startup_failed` has
+/// none: a modal there would hang the run.
+fn ask_to_wait(renderer: WindowRenderer, waited: Duration) -> Wait {
+    if cfg!(test) || std::env::var_os("LIGHTCRAFT_NO_PREFS").is_some() {
+        return Wait::Keep;
+    }
+    let (title, text, keep, basic, quit) = lightcraft_ui_egui::i18n::probe_slow_message(renderer.name(), waited.as_secs());
+    let answer = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title(title)
+        .set_description(text)
+        .set_buttons(rfd::MessageButtons::YesNoCancelCustom(keep, basic.clone(), quit.clone()))
+        .show();
+    // (without custom button labels the box answers Yes / No / Cancel in the same order)
+    match answer {
+        rfd::MessageDialogResult::Custom(c) if c == basic => Wait::Basic,
+        rfd::MessageDialogResult::Custom(c) if c == quit => Wait::Quit,
+        rfd::MessageDialogResult::No => Wait::Basic,
+        rfd::MessageDialogResult::Cancel => Wait::Quit,
+        _ => Wait::Keep,
+    }
+}
+
 /// The renderer for this start: see the module docs.
 pub fn choose(files: &Files, compose_window: bool) -> Chosen {
     let forced =
         backend::forced_window_renderer(std::env::var("LIGHTCRAFT_GPU_BACKEND").ok().as_deref(), std::env::var("WGPU_BACKEND").ok().as_deref());
     let failed = files.take_failed();
+    let blocked = files.take_blocked();
     let remembered = if cfg!(windows) { Files::read(files.remembered()) } else { None };
     let compiled = wgpu::Instance::enabled_backend_features();
     let os = std::env::consts::OS;
     let order = backend::window_renderer_order(forced, remembered, failed, os, compiled, true);
     let mut problems = Vec::new();
+    let mut quit = false;
     let chosen = if cfg!(windows) {
-        pick_probed(files, &order, &mut problems, compose_window)
+        pick_probed(files, &order, &mut problems, compose_window, init_timeout_from_env(), &mut quit)
     } else if forced == Some(WindowRenderer::Glow) || (forced.is_none() && failed.is_some_and(|f| f != WindowRenderer::Glow)) {
         // elsewhere eframe's own wgpu set-up stays the default; glow after a failed start
         Some((WindowRenderer::Glow, None))
@@ -108,7 +317,7 @@ pub fn choose(files: &Files, compose_window: bool) -> Chosen {
         Some((WindowRenderer::Wgpu(backend::window_backends()), None))
     };
     let (which, existing) = chosen.unwrap_or((WindowRenderer::Glow, None));
-    let notice = user_notice(failed, forced, &problems, which);
+    let notice = user_notice(failed, forced, &problems, which, blocked.as_ref());
     log::info!("window: renderer {} (order {:?})", which.name(), order.iter().map(|r| r.name()).collect::<Vec<_>>());
     let mut wgpu_options = base_options();
     let renderer = match (which, existing) {
@@ -124,13 +333,23 @@ pub fn choose(files: &Files, compose_window: bool) -> Chosen {
             eframe::Renderer::Wgpu
         }
     };
-    Chosen { renderer, wgpu_options, which, notice }
+    Chosen { renderer, wgpu_options, which, notice, quit }
 }
 
 /// What to tell the user about the window's renderer. A renderer that failed its probe is skipped
 /// silently (it is logged, and the one that worked is remembered): the app works, so a pop-up with
 /// wgpu's error only alarms (#1624). Shown: the last start died, or the forced renderer failed.
-fn user_notice(failed: Option<WindowRenderer>, forced: Option<WindowRenderer>, problems: &[String], which: WindowRenderer) -> Option<String> {
+fn user_notice(
+    failed: Option<WindowRenderer>,
+    forced: Option<WindowRenderer>,
+    problems: &[String],
+    which: WindowRenderer,
+    blocked: Option<&Blocked>,
+) -> Option<String> {
+    // a start the driver held up says more than "could not start"
+    if let Some(b) = blocked {
+        return Some(lightcraft_ui_egui::i18n::window_blocked_message(&b.renderer, b.seconds, b.came_up, which.name()));
+    }
     let mut notice = failed.map(|f| format!("The window could not start with its {} renderer last time.", f.name()));
     if forced.is_some() && !problems.is_empty() {
         notice = Some(format!("{} {}", notice.unwrap_or_default(), problems.join(" ")).trim().to_string());
@@ -178,6 +397,8 @@ fn pick_probed(
     order: &[WindowRenderer],
     problems: &mut Vec<String>,
     compose_window: bool,
+    limit: Option<Duration>,
+    quit: &mut bool,
 ) -> Option<(WindowRenderer, Option<WgpuSetupExisting>)> {
     for &r in order {
         match r {
@@ -187,7 +408,20 @@ fn pick_probed(
                 // creation and egui pipeline compile: if the driver kills the
                 // start, the marker survives so the next launch tries it last
                 files.arm(r);
-                let probed = std::panic::catch_unwind(|| probe(b, compose_window)).unwrap_or_else(|_| Err("panicked".into()));
+                let run = move || std::panic::catch_unwind(|| probe(b, compose_window)).unwrap_or_else(|_| Err("panicked".into()));
+                let probed = match within(limit, run) {
+                    Within::Done(p) => p,
+                    Within::Lost => Err("panicked".into()),
+                    // the watchdog has recorded it; the probe thread is left where it is if the user moves on
+                    Within::Waited(rx) => match ask_to_wait(r, limit.unwrap_or_default()) {
+                        Wait::Keep => rx.recv().unwrap_or_else(|_| Err("panicked".into())),
+                        Wait::Basic => return Some((WindowRenderer::Glow, None)),
+                        Wait::Quit => {
+                            *quit = true;
+                            return None;
+                        }
+                    },
+                };
                 match probed {
                     Ok(e) => return Some((r, Some(e))),
                     Err(e) => {
@@ -315,7 +549,7 @@ mod tests {
         assert!(!f.armed());
         assert_eq!(f.take_failed(), None);
         f.arm(WindowRenderer::Glow);
-        f.started(WindowRenderer::Glow);
+        f.started(WindowRenderer::Glow, Duration::ZERO);
         assert!(!f.armed());
         assert_eq!(Files::read(f.remembered()), cfg!(windows).then_some(WindowRenderer::Glow));
         // nothing written without a settings folder
@@ -331,12 +565,84 @@ mod tests {
     fn probe_fallback_is_silent() {
         let (dx, vk) = (WindowRenderer::Wgpu(Backends::DX12), WindowRenderer::Wgpu(Backends::VULKAN));
         let problems = vec!["The dx12 renderer failed (Validation Error).".to_string()];
-        assert_eq!(user_notice(None, None, &problems, vk), None);
-        assert_eq!(user_notice(None, None, &[], vk), None);
-        let forced = user_notice(None, Some(dx), &problems, vk).unwrap();
+        assert_eq!(user_notice(None, None, &problems, vk, None), None);
+        assert_eq!(user_notice(None, None, &[], vk, None), None);
+        let forced = user_notice(None, Some(dx), &problems, vk, None).unwrap();
         assert!(forced.starts_with("The dx12 renderer failed") && forced.contains("now draws its window with vulkan"), "{forced}");
-        let died = user_notice(Some(dx), None, &problems, vk).unwrap();
+        let died = user_notice(Some(dx), None, &problems, vk, None).unwrap();
         assert!(died.contains("last time") && !died.contains("Validation Error"), "{died}");
+    }
+
+    /// #410: a start the driver held up is explained next launch, once, and more specifically than a
+    /// plain failed start.
+    #[test]
+    fn a_blocked_start_is_explained_next_time() {
+        let d = dir("blocked");
+        let files = Arc::new(Files::new(Some(d.clone())));
+        let dx = WindowRenderer::Wgpu(Backends::DX12);
+        files.arm(dx);
+        // the window never comes up
+        let watch = start_watchdog(files.clone(), Arc::default(), Arc::default(), Some(Duration::from_millis(1))).unwrap();
+        watch.join().unwrap();
+        // killed meanwhile: the marker is still there too
+        let failed = files.take_failed();
+        let blocked = files.take_blocked();
+        assert!(blocked.as_ref().is_some_and(|b| !b.came_up && b.renderer == dx.name()), "{blocked:?}");
+        let plain = user_notice(failed, None, &[], WindowRenderer::Glow, None).unwrap();
+        let explained = user_notice(failed, None, &[], WindowRenderer::Glow, blocked.as_ref()).unwrap();
+        assert_ne!(plain, explained);
+        assert_eq!(files.take_blocked(), None, "told once");
+        // a start that came up is not reported, and no watchdog without a limit
+        let up = Arc::new(AtomicBool::new(true));
+        files.arm(dx);
+        assert!(start_watchdog(files.clone(), up.clone(), Arc::default(), Some(Duration::from_millis(1))).unwrap().join().is_ok());
+        assert_eq!(files.take_blocked(), None);
+        assert!(start_watchdog(files.clone(), up, Arc::default(), None).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #410: a slow start that did come up is reported once, as slow rather than blocked.
+    #[test]
+    fn a_slow_start_is_reported_once() {
+        let d = dir("slow");
+        let files = Arc::new(Files::new(Some(d.clone())));
+        files.arm(WindowRenderer::Glow);
+        start_watchdog(files.clone(), Arc::default(), Arc::default(), Some(Duration::from_millis(1))).unwrap().join().unwrap();
+        files.started(WindowRenderer::Glow, Duration::from_secs(90));
+        let slow = files.take_blocked().unwrap();
+        assert!(slow.came_up && slow.seconds >= 90, "{slow:?}");
+        assert_eq!(files.take_blocked(), None);
+        // nothing blocked, nothing to settle
+        files.started(WindowRenderer::Glow, Duration::from_secs(1));
+        assert_eq!(files.take_blocked(), None);
+        // another renderer came up (the user chose the basic one): the blocked one stays blocked
+        files.arm(WindowRenderer::Wgpu(Backends::DX12));
+        start_watchdog(files.clone(), Arc::default(), Arc::default(), Some(Duration::from_millis(1))).unwrap().join().unwrap();
+        files.started(WindowRenderer::Glow, Duration::from_secs(90));
+        assert!(files.take_blocked().is_some_and(|b| !b.came_up), "the switch to the basic renderer is not a slow start");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #410: the probe's thread is given up on when it never returns, so the caller can ask the user.
+    #[test]
+    fn a_probe_that_never_returns_is_given_up() {
+        let (hold, never) = std::sync::mpsc::channel::<()>();
+        let stuck = within(Some(Duration::from_millis(20)), move || {
+            let _ = never.recv();
+            1
+        });
+        assert!(matches!(stuck, Within::Waited(_)));
+        // let the stuck thread end
+        drop(hold);
+        assert!(matches!(within(Some(Duration::from_secs(60)), || 2), Within::Done(2)));
+    }
+
+    /// 0 turns the watchdog off; anything unreadable keeps it on.
+    #[test]
+    fn the_init_timeout_reads_the_environment_value() {
+        assert_eq!(init_timeout(Some("0")), None);
+        assert!(init_timeout(Some("garbage")).is_some());
+        assert!(init_timeout(None).is_some());
     }
 
     /// The window keeps eframe's low-latency surface: one frame queued (two Metal drawables), not
