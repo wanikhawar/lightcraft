@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Drag-and-drop on Wayland
+- Dragging photos from the file manager onto LightCraft now works on native Wayland, so LightCraft no longer switches
+  to XWayland. A drop that holds nothing importable, such as a remote link, now says so
+  (issue #639).
+
 ### Brush Feather works on strokes (process 16)
 - A brush stroke's edge now fades over the Feather you set. Overlapping dabs used to pile their soft edges up into an
   almost hard one: at Feather 100 and Flow 100, halfway out from a stroke's centre line was 90 % covered, and is

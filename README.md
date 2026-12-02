@@ -627,8 +627,8 @@ fail. Error 1603 has other causes too; if this doesn't help, open an issue with 
 
 RISC-V (riscv64): `lightcraft-<ver>-linux-riscv64.tar.gz`, a tarball only (glibc 2.39 or newer, e.g. Ubuntu 24.04+).
 
-On a Wayland desktop LightCraft runs through XWayland when it is available, because only X11 gives
-windows file drag-and-drop; set `LIGHTCRAFT_WAYLAND=1` to use native Wayland (sharper fractional scaling, no drop).
+On a Wayland desktop LightCraft runs natively on Wayland, with file drag-and-drop from the file manager. To run it
+through XWayland anyway, start it with `WAYLAND_DISPLAY` unset, for example `env -u WAYLAND_DISPLAY lightcraft`.
 
 ### FreeBSD
 

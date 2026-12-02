@@ -264,6 +264,19 @@ fn a_drop_while_a_dialog_is_open_leaves_the_dialog_and_imports_nothing() {
     assert!(h.app.ui.toast.is_some(), "the person is told why");
 }
 
+#[test]
+fn a_drop_with_no_usable_path_says_there_is_nothing_to_import() {
+    let dir = Scratch::new("nopath");
+    let mut h = app(&dir);
+    drop_files(&mut h, &[String::new()], false);
+    for _ in 0..10 {
+        h.step();
+    }
+    assert!(h.app.ui.toast.is_some(), "the person is told nothing was imported");
+    assert!(h.app.scan.is_none() && h.app.import.is_none(), "no scan or import started");
+    assert_eq!(photos(&h), 0);
+}
+
 /// A prompt owns the library and the top layer: a drop while it is up stays queued (it is not
 /// imported behind the prompt), and the drop-hover card is not painted above it.
 #[test]

@@ -59,9 +59,14 @@ impl LightcraftApp {
     /// presets, photos and folders go to the import review (or straight in, Settings ▸ Import).
     #[cfg(not(target_arch = "wasm32"))]
     fn handle_dropped_files(&mut self, ctx: &egui::Context, dropped: Vec<egui::DroppedFileHandle>) {
+        let offered = dropped.len();
         let dropped: Vec<String> =
             dropped.iter().map(|f| egui::DroppedFile::path(f.as_ref()).to_string_lossy().to_string()).filter(|p| !p.is_empty()).collect();
         if dropped.is_empty() {
+            // something was dropped but none of it is a file here (a remote URI, an app that offers no file)
+            if offered > 0 {
+                self.toast(ctx, crate::i18n::tr("Nothing to import: the dropped items aren't files on this computer"));
+            }
             return;
         }
         // a dialog is on screen: the review would replace it, losing what it holds
