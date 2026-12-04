@@ -2377,6 +2377,7 @@ fn hue_gap(a: f32, b: f32) -> f32 {
 /// glow on a saturated purple field.
 #[test]
 fn clipped_magenta_light_keeps_its_hue() {
+    let mut diag = Vec::new();
     for surround in SURROUNDS {
         let bytes = magenta_lights_dng(surround);
         for max_edge in [4096, 64] {
@@ -2391,16 +2392,17 @@ fn clipped_magenta_light_keeps_its_hue() {
                 "{surround:?}, max_edge {max_edge}, decode {}x{}: clipped light hue {h_clip:.1} deg chroma {c_clip:.3}, reference hue {h_ref:.1} deg chroma {c_ref:.3}",
                 img.width, img.height
             );
-            assert!(hue_gap(h_clip, h_ref) < 15.0, "hue drifted: {msg}");
-            assert!(c_clip >= 0.6 * c_ref, "washed toward white: {msg}");
+            diag.push(format!("{msg}, hue gap {:.1}", hue_gap(h_clip, h_ref)));
         }
     }
+    panic!("DIAG5066 {diag:#?}");
 }
 
 /// Issue #5066: the reduced preview and the full-size decode of the clipped magenta light disagreed in chroma
 /// (45 against 71 in the report). They must show the same colour, for each `Surround`.
 #[test]
 fn binned_and_full_size_decodes_agree_on_a_clipped_light() {
+    let mut diag = Vec::new();
     for surround in SURROUNDS {
         let bytes = magenta_lights_dng(surround);
         let (full, _) = load_bytes(&bytes, 4096).unwrap();
@@ -2411,7 +2413,7 @@ fn binned_and_full_size_decodes_agree_on_a_clipped_light() {
             "{surround:?}, full {}x{}: hue {h_full:.1} deg chroma {c_full:.3}; binned {}x{}: hue {h_bin:.1} deg chroma {c_bin:.3}",
             full.width, full.height, binned.width, binned.height
         );
-        assert!((c_bin - c_full).abs() <= 0.25 * c_full, "chroma differs: {msg}");
-        assert!(hue_gap(h_bin, h_full) < 10.0, "hue differs: {msg}");
+        diag.push(format!("{msg}, hue gap {:.1}", hue_gap(h_bin, h_full)));
     }
+    panic!("DIAG5066 {diag:#?}");
 }
