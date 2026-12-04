@@ -2286,25 +2286,70 @@ const LIGHT_SIZE: (usize, usize) = (256, 192);
 const LIGHT_RADIUS: f32 = 36.0;
 const LIGHT_CENTRES: [(f32, f32); 2] = [(70.0, 96.0), (186.0, 96.0)];
 
-fn magenta_lights_dng() -> Vec<u8> {
-    let disc = |x: f32, y: f32, (cx, cy): (f32, f32)| (x - cx).powi(2) + (y - cy).powi(2) < LIGHT_RADIUS * LIGHT_RADIUS;
-    photographed_dng_rgb(LIGHT_SIZE.0, LIGHT_SIZE.1, |x, y| {
-        if disc(x, y, LIGHT_CENTRES[0]) {
-            [3.0, 0.15, 1.0]
-        } else if disc(x, y, LIGHT_CENTRES[1]) {
-            [0.85, 0.1275, 0.85]
-        } else {
-            [0.04; 3]
+/// What surrounds each light in the #5066 scene.
+#[derive(Clone, Copy, Debug)]
+enum Surround {
+    /// A hard-edged disc on a dark field.
+    Hard,
+    /// A falloff around a full-strength core: red drops below its clip a few px out, so the rim shows the light's own
+    /// unclipped colour, which the highlight reconstruction carries into the clipped part.
+    Glow,
+    /// The glow over a saturated purple field, so reliable colour is nearby, as in the report.
+    GlowOnPurple,
+}
+
+const SURROUNDS: [Surround; 3] = [Surround::Hard, Surround::Glow, Surround::GlowOnPurple];
+
+/// The radius within which a light is at full strength.
+fn light_core_radius(s: Surround) -> f32 {
+    match s {
+        Surround::Hard => LIGHT_RADIUS,
+        Surround::Glow | Surround::GlowOnPurple => LIGHT_RADIUS - 12.0,
+    }
+}
+
+/// The radius, in `LIGHT_SIZE` pixels, within which `light_core` measures a light.
+fn measured_radius(s: Surround) -> f32 {
+    match s {
+        Surround::Hard => LIGHT_RADIUS - 8.0,
+        Surround::Glow | Surround::GlowOnPurple => light_core_radius(s) - 4.0,
+    }
+}
+
+fn magenta_lights_dng(surround: Surround) -> Vec<u8> {
+    let core = light_core_radius(surround);
+    let strength = |x: f32, y: f32, (cx, cy): (f32, f32)| {
+        let r = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+        match surround {
+            Surround::Hard => f32::from(r < LIGHT_RADIUS),
+            Surround::Glow | Surround::GlowOnPurple => {
+                if r <= core {
+                    1.0
+                } else {
+                    (-((r - core) / 10.0).powi(2)).exp()
+                }
+            }
         }
+    };
+    let background = match surround {
+        Surround::Hard | Surround::Glow => [0.04; 3],
+        Surround::GlowOnPurple => [0.30, 0.06, 0.45],
+    };
+    photographed_dng_rgb(LIGHT_SIZE.0, LIGHT_SIZE.1, |x, y| {
+        let (g0, g1) = (strength(x, y, LIGHT_CENTRES[0]), strength(x, y, LIGHT_CENTRES[1]));
+        let (clipped, reference) = ([3.0, 0.15, 1.0], [0.85, 0.1275, 0.85]);
+        // the lights cover the field (added, the purple would clip the light's blue too)
+        let field = (1.0 - g0 - g1).max(0.0);
+        [0, 1, 2].map(|c| background[c] * field + clipped[c] * g0 + reference[c] * g1)
     })
 }
 
-/// The core of light `which` (pixels within the radius less 8 px of its centre) in a decode of `img` from the
+/// The core of light `which` (pixels within `measured_radius(surround)` of its centre) in a decode of `img` from the
 /// `LIGHT_SIZE` source: mean OkLab chroma and hue in degrees.
-fn light_core(img: &Rgb32f, which: usize) -> (f32, f32) {
+fn light_core(img: &Rgb32f, which: usize, surround: Surround) -> (f32, f32) {
     let scale = img.width as f32 / LIGHT_SIZE.0 as f32;
     let (cx, cy) = (LIGHT_CENTRES[which].0 * scale, LIGHT_CENTRES[which].1 * scale);
-    let r = (LIGHT_RADIUS - 8.0) * scale;
+    let r = measured_radius(surround) * scale;
     let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
     for y in 0..img.height {
         for x in 0..img.width {
@@ -2327,40 +2372,46 @@ fn hue_gap(a: f32, b: f32) -> f32 {
 /// Issue #5066: a saturated magenta light whose red clips on the sensor (green about 15 %, blue about 70 % of white)
 /// rendered red-orange with a white core. The camera's JPEG clips every white balanced channel at the common level,
 /// so the light stays magenta. The reference disc is that colour, unclipped: the clipped light must keep
-/// its hue and not wash toward white, in a full-size decode and in a binned preview.
+/// its hue and not wash toward white, in a full-size decode and in a binned preview. Each `Surround` is tried: a
+/// hard edge, a glow whose rim shows the light's own unclipped colour (redder than the camera's magenta), and that
+/// glow on a saturated purple field.
 #[test]
 fn clipped_magenta_light_keeps_its_hue() {
-    let bytes = magenta_lights_dng();
-    for max_edge in [4096, 64] {
-        let (img, _) = load_bytes(&bytes, max_edge).unwrap();
-        if max_edge == 4096 {
-            assert_eq!((img.width, img.height), LIGHT_SIZE, "a full-size decode");
-        } else {
-            assert!(img.width < LIGHT_SIZE.0, "a binned decode, {}x{}", img.width, img.height);
+    for surround in SURROUNDS {
+        let bytes = magenta_lights_dng(surround);
+        for max_edge in [4096, 64] {
+            let (img, _) = load_bytes(&bytes, max_edge).unwrap();
+            if max_edge == 4096 {
+                assert_eq!((img.width, img.height), LIGHT_SIZE, "a full-size decode, {surround:?}");
+            } else {
+                assert!(img.width < LIGHT_SIZE.0, "a binned decode, {}x{}, {surround:?}", img.width, img.height);
+            }
+            let ((c_clip, h_clip), (c_ref, h_ref)) = (light_core(&img, 0, surround), light_core(&img, 1, surround));
+            let msg = format!(
+                "{surround:?}, max_edge {max_edge}, decode {}x{}: clipped light hue {h_clip:.1} deg chroma {c_clip:.3}, reference hue {h_ref:.1} deg chroma {c_ref:.3}",
+                img.width, img.height
+            );
+            assert!(hue_gap(h_clip, h_ref) < 15.0, "hue drifted: {msg}");
+            assert!(c_clip >= 0.6 * c_ref, "washed toward white: {msg}");
         }
-        let ((c_clip, h_clip), (c_ref, h_ref)) = (light_core(&img, 0), light_core(&img, 1));
-        let msg = format!(
-            "max_edge {max_edge}, decode {}x{}: clipped light hue {h_clip:.1} deg chroma {c_clip:.3}, reference hue {h_ref:.1} deg chroma {c_ref:.3}",
-            img.width, img.height
-        );
-        assert!(hue_gap(h_clip, h_ref) < 15.0, "hue drifted: {msg}");
-        assert!(c_clip >= 0.6 * c_ref, "washed toward white: {msg}");
     }
 }
 
 /// Issue #5066: the reduced preview and the full-size decode of the clipped magenta light disagreed in chroma
-/// (45 against 71 in the report). They must show the same colour.
+/// (45 against 71 in the report). They must show the same colour, for each `Surround`.
 #[test]
 fn binned_and_full_size_decodes_agree_on_a_clipped_light() {
-    let bytes = magenta_lights_dng();
-    let (full, _) = load_bytes(&bytes, 4096).unwrap();
-    let (binned, _) = load_bytes(&bytes, 64).unwrap();
-    assert!(binned.width < full.width, "binned {}x{}, full {}x{}", binned.width, binned.height, full.width, full.height);
-    let ((c_full, h_full), (c_bin, h_bin)) = (light_core(&full, 0), light_core(&binned, 0));
-    let msg = format!(
-        "full {}x{}: hue {h_full:.1} deg chroma {c_full:.3}; binned {}x{}: hue {h_bin:.1} deg chroma {c_bin:.3}",
-        full.width, full.height, binned.width, binned.height
-    );
-    assert!((c_bin - c_full).abs() <= 0.25 * c_full, "chroma differs: {msg}");
-    assert!(hue_gap(h_bin, h_full) < 10.0, "hue differs: {msg}");
+    for surround in SURROUNDS {
+        let bytes = magenta_lights_dng(surround);
+        let (full, _) = load_bytes(&bytes, 4096).unwrap();
+        let (binned, _) = load_bytes(&bytes, 64).unwrap();
+        assert!(binned.width < full.width, "{surround:?}: binned {}x{}, full {}x{}", binned.width, binned.height, full.width, full.height);
+        let ((c_full, h_full), (c_bin, h_bin)) = (light_core(&full, 0, surround), light_core(&binned, 0, surround));
+        let msg = format!(
+            "{surround:?}, full {}x{}: hue {h_full:.1} deg chroma {c_full:.3}; binned {}x{}: hue {h_bin:.1} deg chroma {c_bin:.3}",
+            full.width, full.height, binned.width, binned.height
+        );
+        assert!((c_bin - c_full).abs() <= 0.25 * c_full, "chroma differs: {msg}");
+        assert!(hue_gap(h_bin, h_full) < 10.0, "hue differs: {msg}");
+    }
 }
