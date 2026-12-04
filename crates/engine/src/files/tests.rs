@@ -2415,3 +2415,84 @@ fn binned_and_full_size_decodes_agree_on_a_clipped_light() {
         assert!(hue_gap(h_bin, h_full) < 10.0, "hue differs: {msg}");
     }
 }
+
+const STREAK_WIDTHS: [f32; 5] = [2.0, 4.0, 8.0, 16.0, 24.0];
+const STREAK_CENTRES: [f32; 5] = [24.0, 64.0, 108.0, 158.0, 216.0];
+
+/// Coverage of a vertical streak of `width` px centred on `cx`: 1 inside, then a short soft edge, as motion blur
+/// leaves it.
+fn streak_cover(x: f32, cx: f32, width: f32) -> f32 {
+    let d = (x - cx).abs();
+    if d <= width / 2.0 { 1.0 } else { (-((d - width / 2.0) / 1.5).powi(2)).exp() }
+}
+
+/// The #5066 streak scene: purple field, the clipped light's streaks in the top half, the reference colour's in the
+/// bottom half, at the same x centres.
+fn magenta_streaks_dng() -> Vec<u8> {
+    let field = [0.30, 0.06, 0.45];
+    let (clipped, reference) = ([3.0, 0.15, 1.0], [0.85, 0.1275, 0.85]);
+    photographed_dng_rgb(LIGHT_SIZE.0, LIGHT_SIZE.1, |x, y| {
+        let (colour, in_half) = if y < 92.0 { (clipped, true) } else { (reference, y >= 100.0) };
+        let g = if in_half { STREAK_CENTRES.iter().zip(STREAK_WIDTHS).map(|(&cx, w)| streak_cover(x, cx, w)).fold(0.0f32, f32::max) } else { 0.0 };
+        let weight = (1.0 - g).max(0.0);
+        [0, 1, 2].map(|c| field[c] * weight + colour[c] * g)
+    })
+}
+
+/// Mean OkLab chroma and hue in degrees over the core of streak `i` in a decode of `img` from the `LIGHT_SIZE`
+/// source, in the top half (`top`) or the bottom half.
+fn streak_core(img: &Rgb32f, i: usize, top: bool) -> (f32, f32) {
+    let scale = img.width as f32 / LIGHT_SIZE.0 as f32;
+    let cx = STREAK_CENTRES[i] * scale;
+    let half = (STREAK_WIDTHS[i] / 2.0 - 1.0).max(0.5) * scale;
+    let nearest = (cx.floor() as usize).min(img.width - 1);
+    let (y0, y1) = if top { (16.0, 76.0) } else { (116.0, 176.0) };
+    let (y0, y1) = ((y0 * scale) as usize, ((y1 * scale) as usize).min(img.height));
+    let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+    for y in y0..y1 {
+        for x in 0..img.width {
+            if (x as f32 + 0.5 - cx).abs() <= half || x == nearest {
+                let lab = lightcraft_color::perceptual::oklab_from_2020(img.get(x, y));
+                (0..3).for_each(|c| sum[c] += lab[c]);
+                n += 1.0;
+            }
+        }
+    }
+    let lch = lightcraft_color::perceptual::lab_to_lch(sum.map(|v| v / n.max(1.0)));
+    (lch[1], lch[2].to_degrees())
+}
+
+/// Issue #5066's photo: the magenta light shows as thin motion-blurred streaks over a saturated purple field, and
+/// there the red-clipped light renders red-orange or white. Streaks are strong edges, which the highlight
+/// reconstruction takes no colour from, so a thin streak may have no reliable colour nearby. Each streak of the top
+/// half is measured against the same-width streak of the camera-style magenta (unclipped) in the bottom half: the
+/// clipped light must keep its hue and not wash toward white, at full size and in a reduced decode.
+#[test]
+fn clipped_magenta_streaks_keep_their_hue() {
+    let bytes = magenta_streaks_dng();
+    let mut rows = Vec::new();
+    let mut failures = Vec::new();
+    for (decode, max_edge) in [("full", 4096), ("reduced", 128)] {
+        let (img, _) = load_bytes(&bytes, max_edge).unwrap();
+        if max_edge == 4096 {
+            assert_eq!((img.width, img.height), LIGHT_SIZE, "a full-size decode");
+        } else {
+            assert!(img.width < LIGHT_SIZE.0, "a reduced decode, {}x{}", img.width, img.height);
+        }
+        for (i, w) in STREAK_WIDTHS.iter().enumerate() {
+            let ((c_clip, h_clip), (c_ref, h_ref)) = (streak_core(&img, i, true), streak_core(&img, i, false));
+            let gap = hue_gap(h_clip, h_ref);
+            let row = format!("{decode} W={w}: clipped hue {h_clip:.1} chroma {c_clip:.3}, reference hue {h_ref:.1} chroma {c_ref:.3}, gap {gap:.1}");
+            if gap >= 15.0 || c_clip < 0.6 * c_ref {
+                failures.push(row.clone());
+            }
+            rows.push(row);
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "clipped streaks drifted in hue or washed toward white:\n{}\nall measurements:\n{}",
+        failures.join("\n"),
+        rows.join("\n")
+    );
+}
