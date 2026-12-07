@@ -734,3 +734,21 @@ fn a_sweep_result_read_before_a_reload_changed_the_lookup_inputs_stamps_nothing(
     crate::cmd::lens_refresh::apply(&mut s, nothing(fresh[0].clone())).unwrap();
     assert!(!s.catalog.photo(PhotoId(1)).unwrap().lens_checked.is_empty(), "a read of the current file is remembered");
 }
+
+/// A virtual copy relinked to another file was not read by the sweep, so it is not stamped as looked up.
+#[test]
+fn a_copy_pointing_at_another_file_is_not_stamped_by_its_originals_lookup() {
+    let mut s = Session::new();
+    let mut copy = raw(2, "50mm F1.8", false);
+    copy.copy_of = Some(PhotoId(1));
+    copy.source = Source::File { path: "/elsewhere/2.cr3".into() };
+    for p in [raw(1, "50mm F1.8", false), copy] {
+        s.catalog.apply(Op::AddPhoto { photo: Box::new(p) }).unwrap();
+    }
+    let db = lightcraft_lensdb::LensDb::parse(DB).unwrap();
+    let listed = crate::cmd::lens_refresh::missing(&s.catalog, &db, None, false);
+    assert_eq!(listed.len(), 1);
+    crate::cmd::lens_refresh::apply(&mut s, vec![(listed[0].clone(), Ok(crate::media::ProbeInfo::default()))]).unwrap();
+    assert!(!s.catalog.photo(PhotoId(1)).unwrap().lens_checked.is_empty(), "the file that was read is remembered");
+    assert!(s.catalog.photo(PhotoId(2)).unwrap().lens_checked.is_empty(), "the copy's own file was not read");
+}
