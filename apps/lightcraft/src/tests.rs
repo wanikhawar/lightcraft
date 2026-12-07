@@ -770,29 +770,26 @@ fn deleted_relative_file_falls_back_to_its_resolved_parent() {
     use platform::reveal_one_with;
     use std::cell::RefCell;
     let failed = |_: &[String]| Err("no service".to_string());
-    let resolved = |dir: &str| {
-        let dir = std::path::Path::new(dir);
-        dir.is_absolute() && dir.ends_with("nowhere-lightcraft-relative")
-    };
+    let resolved = |dir: &std::path::Path| dir.is_absolute() && dir.ends_with("nowhere-lightcraft-relative");
     // single reveal opens the resolved parent, not the relative one
     let opened = RefCell::new(Vec::new());
-    let ok = reveal_one_with("nowhere-lightcraft-relative/a.jpg", failed, |dir: &str| {
-        opened.borrow_mut().push(dir.to_string());
+    let ok = reveal_one_with("nowhere-lightcraft-relative/a.jpg", failed, |dir: &std::path::Path| {
+        opened.borrow_mut().push(dir.to_path_buf());
         Ok(())
     });
     assert!(ok.is_ok());
     assert_eq!(opened.borrow().len(), 1);
-    assert!(resolved(&opened.borrow()[0]), "fallback must be resolved, got {}", opened.borrow()[0]);
+    assert!(resolved(&opened.borrow()[0]), "fallback must be resolved, got {}", opened.borrow()[0].display());
     // batch reveal does the same for the first file's folder
     let opened = RefCell::new(Vec::new());
     let paths = ["nowhere-lightcraft-relative/a.jpg", "nowhere-lightcraft-relative/b.jpg"].map(String::from);
-    let ok = reveal_files_with(&paths, failed, |dir: &str| {
-        opened.borrow_mut().push(dir.to_string());
+    let ok = reveal_files_with(&paths, failed, |dir: &std::path::Path| {
+        opened.borrow_mut().push(dir.to_path_buf());
         Ok(())
     });
     assert!(ok.is_ok());
     assert_eq!(opened.borrow().len(), 1);
-    assert!(resolved(&opened.borrow()[0]), "fallback must be resolved, got {}", opened.borrow()[0]);
+    assert!(resolved(&opened.borrow()[0]), "fallback must be resolved, got {}", opened.borrow()[0].display());
 }
 
 /// Review on #4653 (P2): a failed batch `ShowItems` opens the first file's folder directly —
@@ -812,21 +809,21 @@ fn batch_reveal_falls_back_without_a_second_show_items() {
             attempts.set(attempts.get() + 1);
             Err("no service".to_string())
         },
-        |dir: &str| {
-            opened.borrow_mut().push(dir.to_string());
+        |dir: &std::path::Path| {
+            opened.borrow_mut().push(dir.to_path_buf());
             Ok(())
         },
     );
     assert!(result.is_ok());
     assert_eq!(attempts.get(), 1, "batch failure must cost one ShowItems, not two");
     assert_eq!(opened.borrow().as_slice(), [parent_dir_for(&paths[0])]);
-    assert_eq!(opened.borrow().as_slice(), [folder.to_string_lossy().to_string()]);
+    assert_eq!(opened.borrow().as_slice(), [folder]);
 }
 
 /// A bare file name's fallback folder is the current directory, not the empty string.
 #[test]
 fn parent_dir_for_a_bare_name_is_the_current_directory() {
-    assert_eq!(platform::parent_dir_for("a.jpg"), ".");
+    assert_eq!(platform::parent_dir_for("a.jpg"), std::path::Path::new("."));
 }
 
 /// The single-file reveal is unchanged: `ShowItems` success selects, failure opens the parent.
@@ -844,8 +841,8 @@ fn single_reveal_selects_or_falls_back_to_its_parent() {
             attempts.set(attempts.get() + 1);
             Ok(())
         },
-        |dir: &str| {
-            opened.borrow_mut().push(dir.to_string());
+        |dir: &std::path::Path| {
+            opened.borrow_mut().push(dir.to_path_buf());
             Ok(())
         },
     );
@@ -861,8 +858,8 @@ fn single_reveal_selects_or_falls_back_to_its_parent() {
             attempts.set(attempts.get() + 1);
             Err("no service".to_string())
         },
-        |dir: &str| {
-            opened.borrow_mut().push(dir.to_string());
+        |dir: &std::path::Path| {
+            opened.borrow_mut().push(dir.to_path_buf());
             Ok(())
         },
     );
@@ -1155,4 +1152,16 @@ fn quit_warns_when_an_ordinary_render_outlasts_the_deadline() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{}\n{stderr}", String::from_utf8_lossy(&out.stdout));
     assert_eq!(stderr.matches("quit: background work was still running past the exit wait").count(), 1, "{stderr}");
+}
+
+/// A working directory that is not valid UTF-8 reaches the URI byte for byte: the raw byte is
+/// percent-encoded, never replaced by U+FFFD.
+#[cfg(target_os = "linux")]
+#[test]
+fn file_uris_keep_non_utf8_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/tmp/lc-\xFF/a.jpg"));
+    let uri = platform::file_uri_of(path);
+    assert!(uri.contains("%FF"), "got {uri}");
+    assert!(!uri.contains("%EF%BF%BD"), "got {uri}");
 }
