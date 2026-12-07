@@ -47,6 +47,7 @@ pub(crate) fn explorer_select_command(path: &str) -> std::process::Command {
 /// resolved against the working directory first, so Help ▸ Open Log Folder with a relative
 /// `LIGHTCRAFT_CONFIG_DIR` (`settings/logs/lightcraft.log`) never mints `file://settings/...`
 /// with `settings` as the URI authority.
+#[cfg(test)]
 pub(crate) fn file_uri(path: &str) -> String {
     file_uri_of(&absolute_for_reveal(path))
 }
