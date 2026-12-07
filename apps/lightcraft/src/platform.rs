@@ -57,7 +57,7 @@ pub(crate) fn file_uri_of(absolute: &std::path::Path) -> String {
     out.push_str("file://");
     for byte in native_path_bytes(absolute) {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => out.push(*byte as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => out.push(byte as char),
             _ => {
                 out.push('%');
                 out.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0').to_ascii_uppercase());
