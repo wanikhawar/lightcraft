@@ -510,7 +510,7 @@ impl ImportJob {
                     }
                 })
             };
-            // Embedded XMP on a rendered file (JPEG, TIFF, PNG, WebP, HEIF, PSD, JPEG XL) has develop adjustments
+            // Embedded XMP on any rendered (non-raw) file has develop adjustments
             // already baked into the pixels; only raws/DNGs keep foreign develop settings from embedded XMP.
             if !raw && let Some(sc) = &mut embedded_sidecar {
                 sc.develop = None;
