@@ -9,6 +9,11 @@
 
 ## Unreleased
 
+### Delete in Recently Deleted deletes permanently
+- In Recently Deleted, the Delete key deletes the selected photos permanently, as Photo ▸ Delete Permanently does.
+  It used to ask to move them to Recently Deleted, where they already were, and then do nothing. The files stay on
+  disk, and Undo brings the photos back (issue #4425).
+
 ### Albums sort by capture date again
 - An album sorted by Capture Date, with no filter on, listed its photos in the order they were added to the album, and
   descending only reversed that. It now lists them by capture date, as All Photos, folders and smart albums do
@@ -69,6 +74,11 @@
 - Flow now builds up the way it does in Lightroom: one stroke at Flow 25 covers a little under half, at Flow 50 about
   three quarters, where it used to cover 90 % and more, and a slow stroke covers the same as a fast one (issue #4045).
   New photos (and Reset) get it; photos you already edited keep their brushes until Photo ▸ Update to Current Process.
+
+### The White Balance Selector picks the spot you click on a corrected photo
+- With lens or perspective correction on, the White Balance Selector read the photo's colour at another spot than the
+  one under the pointer: the correction moves pixels, and the click wasn't moved back with them. Near the edges of a
+  strongly corrected photo that was often the colour next to the one you clicked. It now samples the pixel you click.
 
 ## 2026-12-01
 
