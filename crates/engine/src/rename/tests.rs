@@ -702,6 +702,52 @@ fn undoing_a_copied_stem_sidecar_keeps_a_changed_copy() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// The disk, except that a write lands on `copy` right after `photo` is renamed.
+struct WriteOnMove {
+    photo: PathBuf,
+    copy: PathBuf,
+}
+
+impl MoveFs for WriteOnMove {
+    fn exists(&self, p: &Path) -> bool {
+        RealFs.exists(p)
+    }
+    fn is_file(&self, p: &Path) -> bool {
+        RealFs.is_file(p)
+    }
+    fn same_file(&self, a: &Path, b: &Path) -> bool {
+        RealFs.same_file(a, b)
+    }
+    fn rename_no_replace(&self, a: &Path, b: &Path) -> std::io::Result<()> {
+        RealFs.rename_no_replace(a, b)?;
+        if a == self.photo {
+            std::fs::write(&self.copy, "newer edits")?;
+        }
+        Ok(())
+    }
+    fn copy_no_replace(&self, a: &Path, b: &Path) -> std::io::Result<()> {
+        RealFs.copy_no_replace(a, b)
+    }
+    fn remove_file(&self, p: &Path) -> std::io::Result<()> {
+        RealFs.remove_file(p)
+    }
+    fn stem_sibling(&self, p: &Path) -> Option<String> {
+        RealFs.stem_sibling(p)
+    }
+}
+
+/// A copy written to after the comparison and before the removal is kept, like one that differed at first.
+#[test]
+fn undoing_a_copied_stem_sidecar_keeps_a_copy_changed_during_the_undo() {
+    let (root, mut s) = lone_photo_renamed_beside_a_raw("stem-share-lone-undo-changed-during");
+    let fake = WriteOnMove { photo: root.join("b.jpg"), copy: root.join("b.jpg.xmp") };
+    s.undo_step_with(&fake).unwrap();
+    assert!(root.join("a.jpg").is_file());
+    assert_eq!(std::fs::read_to_string(root.join("b.jpg.xmp")).unwrap(), "newer edits");
+    assert_eq!(std::fs::read_to_string(root.join("a.xmp")).unwrap(), "shared edits");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 /// A batch that fails after the copy rolls it back too: no copy is left at the destination.
 #[test]
 fn a_failed_batch_rolls_back_a_copied_stem_sidecar() {

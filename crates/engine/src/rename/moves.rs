@@ -326,8 +326,15 @@ pub(crate) fn move_file_shared(fs: &dyn MoveFs, from: &str, to: &str, share: Ste
     // back, so nothing reports a copy gone that is still there.
     let mut removed: Vec<&(PathBuf, PathBuf)> = Vec::new();
     let mut refused: Option<&PathBuf> = None;
+    // Copies that changed since they were compared (another process wrote to one): kept, like one that differed at first.
+    let mut kept: Vec<&(PathBuf, PathBuf)> = Vec::new();
+    let still_a_copy = |copy: &(PathBuf, PathBuf)| matches!((fs.packet_version(&copy.0), fs.packet_version(&copy.1)), (Ok(a), Ok(b)) if a == b);
     if failure.is_none() {
         for copy in &uncopy {
+            if !still_a_copy(copy) {
+                kept.push(copy);
+                continue;
+            }
             if let Err(e) = fs.remove_file(&copy.0) {
                 failure = Some((format!("rename {from}: the copy {} of the stem sidecar could not be removed ({e})", copy.0.display()), None));
                 refused = Some(&copy.0);
@@ -346,9 +353,12 @@ pub(crate) fn move_file_shared(fs: &dyn MoveFs, from: &str, to: &str, share: Ste
         }
         // The file stays at the new name, beside the stem sidecar its copies at the old name have the bytes of: they go
         // now, and one that can't is named.
-        for (copy, _) in uncopy.iter().filter(|c| !removed.contains(c) && refused != Some(&c.0)) {
-            if let Err(e) = fs.remove_file(copy) {
-                message.push_str(&format!("; the copy {} of the stem sidecar could not be removed ({e})", copy.display()));
+        for c in uncopy.iter().filter(|c| !removed.contains(c) && !kept.contains(c) && refused != Some(&c.0)) {
+            if !still_a_copy(c) {
+                continue;
+            }
+            if let Err(e) = fs.remove_file(&c.0) {
+                message.push_str(&format!("; the copy {} of the stem sidecar could not be removed ({e})", c.0.display()));
             }
         }
         let mut pending_sidecars: Vec<SidecarMove> = failed.into_iter().collect();
