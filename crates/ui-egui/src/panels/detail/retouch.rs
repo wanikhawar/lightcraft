@@ -78,15 +78,15 @@ pub(super) fn remove_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &
             continue;
         }
         let p = &pins;
-        let target: Vec<Pos2> = s.points.iter().map(|q| map.screen(*q)).collect();
+        let target = stroke_on_screen(d, s.points.iter().map(|q| map.screen(*q)).collect(), r);
         let light = if sel { Stroke::new(1.25, Color32::from_white_alpha(230)) } else { Stroke::new(1.0, Color32::from_white_alpha(120)) };
         if touches(&target, r, clip) && moving != Some(i) {
             draw_spot(p, &target, band, light, false, sel);
         }
         let Some(&tq) = target.first() else { continue };
-        // only Heal and Clone sample from a source
-        if let Some(o) = s.source_offset.filter(|_| sel && matches!(s.mode, SpotMode::Heal | SpotMode::Clone)) {
-            let source: Vec<Pos2> = s.points.iter().map(|q| map.screen(Point::new(q.x + o.x, q.y + o.y))).collect();
+        // only a mode that samples from a source shows it
+        if let Some(o) = s.source_offset.filter(|_| sel && d.spot_uses_source(s.mode)) {
+            let source = stroke_on_screen(d, s.points.iter().map(|q| map.screen(Point::new(q.x + o.x, q.y + o.y))).collect(), r);
             if touches(&source, r, clip) {
                 draw_spot(p, &source, band, Stroke::new(1.0, Color32::from_white_alpha(150)), true, false);
             }
@@ -185,7 +185,7 @@ pub(super) fn remove_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &
         }
     }
     if let Some(Gesture::Spot { points }) = &app.gesture {
-        let screen: Vec<Pos2> = points.iter().map(|q| map.screen(*q)).collect();
+        let screen = stroke_on_screen(d, points.iter().map(|q| map.screen(*q)).collect(), r);
         draw_spot(&p, &screen, band, Stroke::new(1.25, Color32::from_white_alpha(230)), false, true);
     }
     if (resp.drag_stopped() || resp.clicked())
@@ -198,6 +198,11 @@ pub(super) fn remove_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &
             json!({"mode": mode, "points": pts, "size": app.ui.remove_size, "feather": app.ui.remove_feather, "opacity": app.ui.remove_opacity}),
         );
     }
+}
+
+/// A stroke of radius `r` as `d`'s process paints it: the discs at its points, joined up from V19 on.
+fn stroke_on_screen(d: &DevelopSettings, pts: Vec<Pos2>, r: f32) -> Vec<Pos2> {
+    if d.spots_rebuilt() { spot_outline::along(&pts, r / 4.0) } else { pts }
 }
 
 /// Whether the discs of radius `r` at `pts` can show in `clip`.

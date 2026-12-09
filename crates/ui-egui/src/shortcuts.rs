@@ -1067,12 +1067,11 @@ fn context_key_skipped(app: &mut LightcraftApp, f: &str, rotate_fires: bool) -> 
         "crop.lockAspect" => right != R::Crop,
         // / refreshes the selected spot's source in the Remove tool (the filmstrip elsewhere)
         "view.filmstrip" if right == R::Remove && app.session.active_spot.is_some() => {
-            let manual = app.session.active().and_then(|id| app.session.develop_of(id)).is_some_and(|d| {
-                app.session
-                    .active_spot
-                    .and_then(|index| d.spots.get(index))
-                    .is_some_and(|spot| matches!(spot.mode, lightcraft_develop::SpotMode::Heal | lightcraft_develop::SpotMode::Clone))
-            });
+            let manual = app
+                .session
+                .active()
+                .and_then(|id| app.session.develop_of(id))
+                .is_some_and(|d| app.session.active_spot.and_then(|index| d.spots.get(index)).is_some_and(|spot| d.spot_uses_source(spot.mode)));
             if manual {
                 let _ = app.run("spot.refreshSource", json!({}));
             }

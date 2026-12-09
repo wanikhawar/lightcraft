@@ -31,8 +31,8 @@ Glow runs after denoise/Lens Blur and before tone mapping on linear Rec.2020 rad
 is considered during highlight extraction. It preserves HDR headroom and supports every output
 depth. Amount zero and the Effects eye off bypass the operator. Default Glow settings are omitted
 from serialized settings, preserving old settings hashes. Reset/copy uses explicit defaults.
-The Glow preview key (`glow::key`) covers the Glow settings and exposure. A kernel change alone
-does not invalidate cached Glow previews; they refresh on the next Glow or exposure edit.
+The linear image before Glow is cached apart from the glowing one, so a Glow edit redoes only Glow.
+A change to what Glow renders bumps the render cache version, like any other pipeline change.
 
 A grid with at most 768 pixels per edge area-averages extracted radiance so small lamps survive
 reduction. Fractional box radii approximate Gaussian scattering without slider dead zones.
@@ -46,10 +46,11 @@ whole frame instead: the field is computed once for the view and reused by every
 (`pipeline::glow_field`). Its seed is thresholded on the frame's full-resolution radiance, read in 1024 px
 tiles through every stage before Glow (white balance, tone, defringe, spot removal, the whole frame's red-eye
 corrections, noise reduction with the whole frame's colour-noise model, lens blur). Each tile is processed on a
-copy grown by what noise reduction and lens blur read, then only its own pixels are averaged into Glow's grid of
+copy grown by what noise reduction, lens blur and spots read, then only its own pixels are averaged into Glow's grid of
 at most 768 px per edge, so every pixel counts once and an isolated 1-2 px lamp keeps its halo as in a
 whole-frame render. The first window of a large frame therefore reads all of its pixels
-once; later windows reuse the cached field. All windows share one field, so tiles never seam; measured against
+once; later windows reuse the cached field, and Amount, Spread, Warmth, Direction and Softness edits scatter the
+cached seed again without re-reading the frame. All windows share one field, so tiles never seam; measured against
 the same crop of the full render the 8-bit difference is at most 3 levels (bright lamps and a 2 px lamp on a
 2.8 MP frame). Whole-frame renders are unchanged.
 
@@ -85,5 +86,4 @@ Softness now interpolates fractional blur radii instead of rounding small adjust
 Only source code and procedural tests are intended for upstream contribution; personal photo
 fixtures, settings snapshots and application bundles are excluded.
 
-UI labels use the existing localization path. French labels are localized; other catalogs
-retain existing translations and receive explicit English fallback entries for new Glow keys.
+UI labels use the existing localization path with English keys; translations are added in storytold/craft-i18n.

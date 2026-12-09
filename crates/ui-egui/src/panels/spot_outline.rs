@@ -19,6 +19,27 @@ pub fn adds_point(last: Pos2, q: Pos2, r: f32, end: bool) -> bool {
     d.is_finite() && d > 0.0 && d >= min
 }
 
+/// `pts` with points added along each segment, at most `step` apart, so that discs over them outline and
+/// grab a stroke the renderer paints as one continuous path (process V19 on).
+pub fn along(pts: &[Pos2], step: f32) -> Vec<Pos2> {
+    // (a hostile or far zoomed stroke stops gaining points here; its own are all kept)
+    const MOST_ADDED: usize = 4096;
+    let mut out: Vec<Pos2> = Vec::with_capacity(pts.len());
+    let mut added = 0;
+    for &q in pts {
+        if let Some(&p) = out.last() {
+            let n = (p.distance(q) / step.max(1.0)).ceil();
+            if n.is_finite() && n > 1.0 {
+                let n = (n as usize).min(MOST_ADDED - added + 1);
+                added += n - 1;
+                out.extend((1..n).map(|i| p.lerp(q, i as f32 / n as f32)));
+            }
+        }
+        out.push(q);
+    }
+    out
+}
+
 /// The distance from `q` to the nearest of `centres`, when it is within `r` (the stroke can be grabbed there).
 pub fn grab_distance(centres: &[Pos2], q: Pos2, r: f32) -> Option<f32> {
     let d = centres.iter().map(|c| c.distance(q)).filter(|d| d.is_finite()).min_by(f32::total_cmp)?;
@@ -293,5 +314,12 @@ mod tests {
         assert_eq!(grab_distance(&cs, Pos2::new(40.0, 25.0), 30.0), Some(25.0));
         assert_eq!(grab_distance(&cs, Pos2::new(40.0, 30.0), 30.0), None);
         assert_eq!(grab_distance(&[], Pos2::new(0.0, 0.0), 30.0), None);
+        // between two far points: grabbed only along the path the renderer joins them with
+        let far = [Pos2::new(0.0, 0.0), Pos2::new(400.0, 0.0)];
+        let middle = Pos2::new(200.0, 5.0);
+        assert_eq!(grab_distance(&far, middle, 30.0), None);
+        assert!(grab_distance(&along(&far, 8.0), middle, 30.0).is_some());
+        assert_eq!(union_outline(&along(&far, 8.0), 30.0).len(), 1, "one outline round the whole stroke");
+        assert!(along(&[far[0], Pos2::new(1e9, 0.0)], 1.0).len() <= 4096 + 2);
     }
 }

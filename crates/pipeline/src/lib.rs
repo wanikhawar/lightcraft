@@ -403,7 +403,7 @@ impl StageCache {
         };
         for e in self.lock().iter() {
             add(Arc::as_ptr(&e.sampled) as usize, size(&e.sampled));
-            if let Some((_, l)) = &e.lin {
+            for (_, l) in e.pre_glow.iter().chain(&e.lin) {
                 add(Arc::as_ptr(l) as usize, size(l));
             }
             let pl = &e.planes;
@@ -447,6 +447,8 @@ struct CacheEntry {
     src: Arc<Rgb32f>,
     geo: u64,
     sampled: Arc<Rgb32f>,
+    /// The linear image before Glow, keyed by [`Plan::pre_glow_key`] (the same buffer as `lin` with Glow off).
+    pre_glow: Option<(u64, Arc<Rgb32f>)>,
     lin: Option<(u64, Arc<Rgb32f>)>,
     /// The joint colour NR's noise model of the whole frame ([`colour_noise`]), keyed by [`Plan::noise_key`].
     colour_noise: Option<(u64, nrc_joint::JointNoise)>,
@@ -477,8 +479,10 @@ pub struct Plan<'a> {
     pub detail_scale: f32,
     /// Key of the resampled source (together with the source buffer's identity).
     pub geo: u64,
-    /// Key of the white-balanced, retouched, denoised image (and of the planes computed from it).
+    /// Key of the white-balanced, retouched, denoised, glowing image (and of the planes computed from it).
     pub lin_key: u64,
+    /// Key of that image before Glow, kept so a Glow edit only redoes Glow ([`Self::lin_key`] when Glow is off).
+    pub pre_glow_key: u64,
     /// [`Self::lin_key`] without the noise-reduction settings: draft renders reuse the smooth
     /// planes of an image that differs from this one only in its noise reduction.
     pub pre_nr_key: u64,
@@ -503,7 +507,8 @@ pub struct Plan<'a> {
     pub origin: (usize, usize),
     /// Set when Glow must take its light field from a whole-frame proxy ([`glow_field`]) because
     /// only a window of a large frame is rendered; the key of everything that field depends on.
-    pub glow_key: Option<u64>,
+    /// The two cache keys of that field: of its extracted seed, and of the light scattered from it.
+    pub glow_key: Option<(u64, u64)>,
     /// Tone sliders as Lightroom applies them on Apple ProRAW ([`proraw::active`]).
     pub lr_tone: bool,
     /// The whole frame's neighbourhood for Lightroom's Highlights / Shadows on Apple ProRAW, at
@@ -598,15 +603,14 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
     let (wb_t, wb_tint) = local::effective_wb(info, s);
     let eyes = redeye::resolve(src, &s.red_eye, s.orientation, &frame, w, h, px_per_long);
     let d = &s.detail;
-    let pre_nr_base = hash_of((
-        geo,
+    // everything the stages before noise reduction depend on, apart from the window rendered
+    let retouch = hash_of((
         [wb_t, wb_tint, info.as_shot_temp, info.as_shot_tint].map(f64::to_bits),
         // the process picks checked vs legacy Bradford WB (Update to Current Process, undo)
         local::checked_wb(s),
-        format!("{:?}", s.spots),
+        format!("{:?}", (&s.spots, &s.red_eye)),
         // the process picks how spots heal (Update to Current Process, undo)
         (!s.spots.is_empty()).then(|| spots::HealMethod::of(s)),
-        format!("{eyes:?}"),
         // defringe runs in this stage
         format!("{:?}", s.optics),
         // and the local tone mapping
@@ -615,33 +619,31 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
         // and the lens blur (after noise reduction, but a draft must not reuse planes without it)
         lens_blur::key(s),
     ));
+    let pre_nr_base = hash_of((geo, retouch, format!("{eyes:?}")));
     // Glow runs after noise reduction, so only the plane-reuse key tracks it; the colour-noise
     // estimate is keyed from the Glow-independent base.
     let pre_nr_key = hash_of((pre_nr_base, glow::key(s)));
-    let lin_key = hash_of((
-        pre_nr_key,
+    let nr = (
         [d.nr_luminance, d.nr_detail, d.nr_color, d.nr_color_detail, d.nr_color_smoothness].map(f64::to_bits),
-        detail_scale.to_bits(),
         // the process picks the colour filter (Update to Current Process, undo)
         local::joint_colour_nr(s),
-    ));
-    // Window-independent key of the light field a proxy supplies: the frame, the stages before Glow
-    // (all of them, whole-frame) and Glow's own settings.
+    );
+    let pre_glow_key = hash_of((pre_nr_base, nr, detail_scale.to_bits()));
+    let lin_key = if glow::active(s) { hash_of((pre_glow_key, glow::key(s))) } else { pre_glow_key };
+    // Window-independent keys of the light field a proxy supplies: the frame, the stages before Glow
+    // (all of them, whole-frame, so the process too) and Glow's own settings.
     let glow_key = glow_proxy.then(|| {
-        hash_of((
+        let seed = hash_of((
             format!("{:?}", full.0),
             (full.1, full.2),
-            [wb_t, wb_tint, info.as_shot_temp, info.as_shot_tint].map(f64::to_bits),
-            format!("{:?}", (&s.spots, &s.red_eye, &s.optics)),
-            local_tone::enabled(info, s),
-            src_long,
+            retouch,
+            s.process.0,
             // the field's noise reduction runs at the detail scale of the photo's native size
             native_long,
-            lens_blur::key(s),
-            [d.nr_luminance, d.nr_detail, d.nr_color, d.nr_color_detail, d.nr_color_smoothness].map(f64::to_bits),
-            local::joint_colour_nr(s),
-            glow::key(s),
-        ))
+            nr,
+            glow::seed_key(s),
+        ));
+        (seed, hash_of((seed, glow::key(s))))
     });
     let lens_subject = lens_blur::subject_estimate(src, s, info.mattes.as_deref()).map(Arc::new);
     let noise_key = hash_of((pre_nr_base, [d.nr_luminance, d.nr_detail].map(f64::to_bits), detail_scale.to_bits()));
@@ -656,6 +658,7 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
         detail_scale,
         geo,
         lin_key,
+        pre_glow_key,
         pre_nr_key,
         noise_key,
         eyes,
@@ -671,8 +674,26 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
     }
 }
 
-/// How many Glow light fields [`glow_field`] keeps (one per photo and view being zoomed into).
+/// How many Glow seeds and light fields [`glow_field`] keeps (one per photo and view being zoomed into).
 const GLOW_FIELDS_KEPT: usize = 2;
+
+/// A cached part of a Glow light field: what it was made from (source fingerprint, [`Plan::glow_key`]
+/// part, the AI mattes lens blur read) and the value.
+type GlowEntry<T> = (u64, u64, Option<Arc<masks::Mattes>>, Arc<T>);
+type GlowCache<T> = Mutex<Vec<GlowEntry<T>>>;
+
+fn glow_cached<T>(cache: &GlowCache<T>, source: u64, key: u64, mattes: &Option<Arc<masks::Mattes>>) -> Option<Arc<T>> {
+    let c = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    c.iter().find(|e| e.0 == source && e.1 == key && e.2 == *mattes).map(|e| e.3.clone())
+}
+
+fn glow_keep<T>(cache: &GlowCache<T>, entry: GlowEntry<T>) {
+    let mut c = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    c.push(entry);
+    if c.len() > GLOW_FIELDS_KEPT {
+        c.remove(0);
+    }
+}
 /// Edge of the tiles a Glow light field is extracted from, and how many are in memory at once.
 const GLOW_TILE: usize = 1024;
 const GLOW_TILE_BATCH: usize = 4;
@@ -701,13 +722,24 @@ fn reads_after_lin(s: &DevelopSettings, full_w: usize, full_h: usize, px_per_lon
 /// the next window of the same view: panning or zooming reuses it. `None` when `p` renders the whole
 /// frame (Glow then scatters its own pixels, [`glow::apply`]).
 pub fn glow_field(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<Arc<glow::Field>> {
-    type Entry = (u64, u64, Arc<glow::Field>);
-    static CACHE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
-    let key = p.glow_key?;
+    static FIELDS: GlowCache<glow::Field> = Mutex::new(Vec::new());
+    let (seed_key, field_key) = p.glow_key?;
     let source = optics::fingerprint(src);
-    let lock = || CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(e) = lock().iter().find(|e| e.0 == source && e.1 == key) {
-        return Some(e.2.clone());
+    if let Some(f) = glow_cached(&FIELDS, source, field_key, &p.mattes) {
+        return Some(f);
+    }
+    let seed = glow_seed(src, info, p, source, seed_key)?;
+    let field = Arc::new(glow::field_of_seed((*seed).clone(), &p.settings, (p.full.1, p.full.2), p.px_per_long)?);
+    glow_keep(&FIELDS, (source, field_key, p.mattes.clone(), field.clone()));
+    Some(field)
+}
+
+/// The extracted seed of [`glow_field`], the expensive part: kept apart so that the controls that only
+/// shape the scattering (Amount, Spread, Warmth, Direction, Softness) don't extract it again.
+fn glow_seed(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>, source: u64, key: u64) -> Option<Arc<Rgb32f>> {
+    static SEEDS: GlowCache<Rgb32f> = Mutex::new(Vec::new());
+    if let Some(seed) = glow_cached(&SEEDS, source, key, &p.mattes) {
+        return Some(seed);
     }
     let s = &*p.settings;
     let (full, fw, fh) = &p.full;
@@ -724,7 +756,9 @@ pub fn glow_field(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<Arc<g
     for y in (0..*fh).step_by(GLOW_TILE) {
         for x in (0..*fw).step_by(GLOW_TILE) {
             let t = PixelWindow { x, y, w: GLOW_TILE.min(*fw - x), h: GLOW_TILE.min(*fh - y) };
-            tiles.push((t, reads_after_lin(s, *fw, *fh, p.px_per_long, p.detail_scale, t)));
+            // what noise reduction and lens blur read around the tile, and what spots over that read
+            let around = reads_after_lin(s, *fw, *fh, p.px_per_long, p.detail_scale, t);
+            tiles.push((t, spots::window_for_reads(s, full, *fw, *fh, p.px_per_long, around)));
         }
     }
     for batch in tiles.chunks(GLOW_TILE_BATCH) {
@@ -744,6 +778,8 @@ pub fn glow_field(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<Arc<g
                 full: p.full.clone(),
                 origin: (g.x, g.y),
                 glow_key: None,
+                // (read by the tone stages after Glow only)
+                frame_context: None,
                 ..*p
             };
             lin_cpu(&mut img, info, &tile);
@@ -753,13 +789,9 @@ pub fn glow_field(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<Arc<g
             extraction.add_tile(&own, (t.x, t.y));
         }
     }
-    let field = Arc::new(extraction.finish(s, p.px_per_long)?);
-    let mut c = lock();
-    c.push((source, key, field.clone()));
-    if c.len() > GLOW_FIELDS_KEPT {
-        c.remove(0);
-    }
-    Some(field)
+    let seed = Arc::new(extraction.into_seed());
+    glow_keep(&SEEDS, (source, key, p.mattes.clone(), seed.clone()));
+    Some(seed)
 }
 
 /// Glow on the scene-linear image `img` of `p`'s render: scattered from its own pixels for a
@@ -967,19 +999,34 @@ fn render_impl(
     lap("sample", &mut t);
 
     let mut colour_noise = cached.as_ref().and_then(|e| e.colour_noise).filter(|(k, _)| *k == plan.noise_key);
+    let mut pre_glow = cached.as_ref().and_then(|e| e.pre_glow.clone()).filter(|(k, _)| *k == plan.pre_glow_key);
     let lin = match cached.as_ref().and_then(|e| e.lin.clone()).filter(|(k, _)| *k == lin_key) {
         Some((_, img)) => img,
         None => {
-            // Without a cache the resampled buffer is ours: work on it in place.
-            let mut img = if shared.is_some() { (*sampled).clone() } else { Arc::unwrap_or_clone(sampled.clone()) };
-            lin_cpu(&mut img, info, &plan);
-            if colour_noise.is_none() {
-                colour_noise = self::colour_noise(src_img, info, &plan).map(|n| (plan.noise_key, n));
+            let base = match pre_glow.take() {
+                Some((_, base)) => base,
+                None => {
+                    // Without a cache the resampled buffer is ours: work on it in place.
+                    let mut img = if shared.is_some() { (*sampled).clone() } else { Arc::unwrap_or_clone(sampled.clone()) };
+                    lin_cpu(&mut img, info, &plan);
+                    if colour_noise.is_none() {
+                        colour_noise = self::colour_noise(src_img, info, &plan).map(|n| (plan.noise_key, n));
+                    }
+                    local::denoise(&mut img, s, detail_scale, colour_noise.as_ref().map(|c| &c.1));
+                    lens_blur::apply_with(&mut img, s, frame, px_per_long, plan.mattes.as_deref(), plan.lens_subject.as_deref());
+                    Arc::new(img)
+                }
+            };
+            if shared.is_some() {
+                pre_glow = Some((plan.pre_glow_key, base.clone()));
             }
-            local::denoise(&mut img, s, detail_scale, colour_noise.as_ref().map(|c| &c.1));
-            lens_blur::apply_with(&mut img, s, frame, px_per_long, plan.mattes.as_deref(), plan.lens_subject.as_deref());
-            apply_glow(&mut img, src_img, info, &plan);
-            Arc::new(img)
+            if glow::active(s) {
+                let mut img = Arc::unwrap_or_clone(base);
+                apply_glow(&mut img, src_img, info, &plan);
+                Arc::new(img)
+            } else {
+                base
+            }
         }
     };
     lap("wb/spots/nr", &mut t);
@@ -998,7 +1045,7 @@ fn render_impl(
     }
     lap("prepare", &mut t);
     if let Some((a, c)) = shared {
-        c.put(CacheEntry { src: a.clone(), geo, sampled, lin: Some((lin_key, lin)), colour_noise, planes });
+        c.put(CacheEntry { src: a.clone(), geo, sampled, pre_glow, lin: Some((lin_key, lin)), colour_noise, planes });
     }
     if let Some(input) = input {
         return curve_input::finish(&prep, s, frame, info, req, input);
@@ -1171,6 +1218,58 @@ fn glow_edit_keeps_noise_key() {
     let (a, b) = (plan(&src, &info, &base, &req), plan(&src, &info, &glowing, &req));
     assert_eq!(a.noise_key, b.noise_key);
     assert_ne!(a.pre_nr_key, b.pre_nr_key);
+    // the image before Glow is shared; the glowing one is not
+    assert_eq!(a.pre_glow_key, b.pre_glow_key);
+    assert_ne!(a.lin_key, b.lin_key);
+}
+
+/// A Glow edit reuses the cached image before Glow; the pixels are those of a render from scratch.
+#[cfg(test)]
+#[test]
+fn a_cached_render_follows_glow_edits() {
+    let src = Arc::new(Rgb32f::from_fn(96, 64, |x, y| if x.abs_diff(48) < 5 && y.abs_diff(32) < 5 { [4.0; 3] } else { [0.05; 3] }));
+    let info = SourceInfo::default();
+    let req = RenderRequest::fit(96, 64);
+    let cache = StageCache::default();
+    let mut s = DevelopSettings::default();
+    for amount in [0.0, 80.0, 30.0, 0.0] {
+        s.effects.glow.amount = amount;
+        let cached = render_cached(&src, &info, &s, &req, &cache).image;
+        assert!(cached.data == render(&src, &info, &s, &req).image.data, "Amount {amount}");
+    }
+}
+
+/// A window takes its light from the same field whether or not a spot's source lies in the window's
+/// tile, and a process change doesn't reuse the old field.
+#[cfg(test)]
+#[test]
+fn the_light_field_sees_spot_sources_in_other_tiles() {
+    use lightcraft_develop::{Spot, SpotMode};
+    let (w, h) = (2400, 1200);
+    // a lamp in the third tile, cloned into the first
+    let src = Arc::new(Rgb32f::from_fn(w, h, |x, y| if x.abs_diff(2200) < 20 && y.abs_diff(600) < 20 { [6.0; 3] } else { [0.02; 3] }));
+    let info = SourceInfo::default();
+    let mut s = DevelopSettings::default();
+    s.effects.glow.amount = 100.0;
+    s.effects.glow.spread = 100.0;
+    s.spots = vec![Spot {
+        mode: SpotMode::Clone,
+        points: vec![lightcraft_geom::Point::new(200.0 / w as f64, 0.5)],
+        source_offset: Some(lightcraft_geom::Point::new(2000.0 / w as f64, 0.0)),
+        size: 0.02,
+        feather: 0.0,
+        ..Default::default()
+    }];
+    let req = RenderRequest::fit(w, h);
+    let full = render(&src, &info, &s, &req).image;
+    let win = PixelWindow { x: 100, y: 450, w: 300, h: 300 };
+    let windowed = RenderRequest { window: Some(win), ..req };
+    let part = render(&src, &info, &s, &windowed).image;
+    let crop = full.crop(win.x, win.y, win.w, win.h);
+    let diff = part.data.iter().zip(&crop.data).flat_map(|(a, b)| (0..3).map(move |c| a[c].abs_diff(b[c]))).max().unwrap_or(0);
+    assert!(diff <= 3, "window and full render differ by {diff} levels");
+    let old = DevelopSettings { process: lightcraft_develop::Process::V17.version(), ..s.clone() };
+    assert_ne!(plan(&src, &info, &s, &windowed).glow_key, plan(&src, &info, &old, &windowed).glow_key);
 }
 
 #[cfg(test)]

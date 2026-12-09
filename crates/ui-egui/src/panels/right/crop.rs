@@ -366,11 +366,14 @@ pub(super) fn crop(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 ("cropFlipH", Icon::Flip, "Flip H", "photo.flipHorizontal", d.crop.flip_h),
                 ("cropFlipV", Icon::FlipVertical, "Flip V", "photo.flipVertical", d.crop.flip_v),
                 ("cropSwapAspect", Icon::BeforeAfter, "Swap Aspect (X)", "crop.rotateAspect", false),
-                ("cropReset", Icon::Rotate, "Reset", "crop.reset", false),
             ] {
                 if crop_icon(ui, id, icon, label, active).clicked() {
                     let _ = app.run(command, json!({}));
                 }
+            }
+            // words: no icon of ours says Reset apart from the rotations
+            if text_button(ui, "cropReset", crate::i18n::tr("Reset"), false).clicked() {
+                let _ = app.run("crop.reset", json!({}));
             }
         });
     });
@@ -611,7 +614,7 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             ui.push_id(("remove-selected-actions", id, selected), |ui| {
                 ui.horizontal(|ui| {
                     // only Heal and Clone sample a source
-                    if sel.as_ref().is_some_and(|(_, sp)| matches!(sp.mode, lightcraft_develop::SpotMode::Heal | lightcraft_develop::SpotMode::Clone))
+                    if sel.as_ref().is_some_and(|(_, sp)| d.spot_uses_source(sp.mode))
                         && text_button(ui, "spotRefresh", crate::i18n::tr("Refresh Source (/)"), false).clicked()
                         && interactive
                     {

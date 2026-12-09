@@ -5,7 +5,7 @@ use crate::{
     theme::Tokens,
     widgets,
 };
-use egui::{Align2, Rect, Sense, Stroke, pos2, vec2};
+use egui::{Align2, Rect, Stroke, pos2, vec2};
 use serde_json::json;
 
 pub(super) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
@@ -55,13 +55,13 @@ pub(super) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     );
 }
 
-fn tab(ui: &mut egui::Ui, id: &str, label: &str, active: bool) -> egui::Response {
+fn tab(ui: &mut egui::Ui, id: &str, label: &str, active: bool) -> widgets::HitAreaOutput {
     let t = Tokens::get(ui.ctx());
     let label = crate::i18n::tr(label);
     let galley = ui.painter().layout_no_wrap(label.to_string(), t.semibold(12.5), t.text);
-    let (r, response) = ui.allocate_exact_size(vec2(galley.size().x + 24.0, 32.0), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
-    widgets::register(ui, format!("button:{id}"), r);
+    let (_, r) = ui.allocate_space(vec2(galley.size().x + 24.0, 32.0));
+    let response =
+        widgets::HitArea::new(label, ui.scope_id().with(("workspaceTab", id))).widget(format!("button:{id}")).selected(active).show_at(ui, r);
     if response.hovered() {
         ui.painter().rect_filled(r, 4.0, t.hover);
     }
@@ -70,5 +70,6 @@ fn tab(ui: &mut egui::Ui, id: &str, label: &str, active: bool) -> egui::Response
         let line = Rect::from_min_max(pos2(r.left() + 12.0, r.bottom() - 2.0), pos2(r.right() - 12.0, r.bottom()));
         ui.painter().rect_filled(line, 1.0, t.accent);
     }
+    response.face_under_ring();
     response
 }

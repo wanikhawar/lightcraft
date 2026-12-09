@@ -377,7 +377,7 @@ pub fn apply_craft_profile_fields(dst: &mut lc::DevelopSettings, src: &DevelopSe
         blending: src.grading.blending,
         balance: src.grading.balance,
     };
-    dst.effects = lc::Effects { texture: src.effects.texture, clarity: src.effects.clarity, dehaze: src.effects.dehaze };
+    dst.effects = lc::Effects { texture: src.effects.texture, clarity: src.effects.clarity, dehaze: src.effects.dehaze, ..dst.effects };
     dst.detail = lc::Detail {
         sharpen_amount: src.detail.sharpen_amount,
         sharpen_radius: src.detail.sharpen_radius,

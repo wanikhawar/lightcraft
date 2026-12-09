@@ -6,8 +6,10 @@
 //!   fill of the log ratio, with the source's fine detail matched to its surroundings ([`pinned`]);
 //!   before V14 it is src + blur(target − src), a Gaussian-weighted average of the difference around the
 //!   spot (frequency separation).
-//! - **Remove** rebuilds the entire painted region from uncontaminated surrounding patches.
-//!   Stored source offsets from older edits are ignored; manual source matching belongs to Heal / Clone.
+//! - **Remove** rebuilds the entire painted region from uncontaminated surrounding patches (process
+//!   V19 on; manual source matching belongs to Heal / Clone). Before V19 it is Heal with a stored or
+//!   automatically chosen source: candidate offsets on rings around the spot are scored by how well
+//!   the source's surrounding annulus matches the target's.
 //! - **Fill** (content-aware) rebuilds the spot from patches of its surroundings instead of one
 //!   source: PatchMatch-based completion ([`lightcraft_inpaint::complete`]), coarse to fine, so the
 //!   structure is chosen at a scale set by the spot's size (the same at preview and export size).
@@ -33,12 +35,26 @@ pub enum HealMethod {
     /// to its surroundings ([`pinned`]), and every spot (Clone too) reads its source at whole pixels,
     /// so the grain isn't averaged away.
     Pinned,
+    /// V19 on: [`Pinned`](Self::Pinned) for Heal and Clone; Remove is rebuilt from its surroundings
+    /// like Fill, and a stroke is the continuous path through its points.
+    Rebuilt,
 }
 
 impl HealMethod {
     /// The method `s`'s process renders spots with.
     pub fn of(s: &DevelopSettings) -> HealMethod {
-        if s.process.process() >= Process::V14 { HealMethod::Pinned } else { HealMethod::Averaged }
+        if s.spots_rebuilt() {
+            HealMethod::Rebuilt
+        } else if s.process.process() >= Process::V14 {
+            HealMethod::Pinned
+        } else {
+            HealMethod::Averaged
+        }
+    }
+
+    /// Whether Heal is pinned to the spot's edge and sources are read at whole pixels (V14 on).
+    pub fn pinned(self) -> bool {
+        self != HealMethod::Averaged
     }
 }
 
@@ -240,13 +256,13 @@ pub fn window_for_reads_checked(
     let boxes: Vec<([f64; 4], [f64; 4])> = spots
         .iter()
         .filter_map(|spot| {
-            let l = layout(spot, frame, full_w, full_h, ppl)?;
+            let l = layout(spot, frame, full_w, full_h, ppl, method)?;
             let t = [l.bx, l.by, l.bx + l.bw, l.by + l.bh].map(|v| v as f64);
             let s = match l.offset {
                 // whole pixels from V14; before, the bilinear neighbour too unless the offset is whole
                 Some((dx, dy)) => {
                     let reach = |d: f32| match method {
-                        HealMethod::Pinned => (d.round(), d.round()),
+                        HealMethod::Pinned | HealMethod::Rebuilt => (d.round(), d.round()),
                         HealMethod::Averaged => (d.floor(), d.ceil()),
                     };
                     let ((x0, x1), (y0, y1)) = (reach(dx), reach(dy));
@@ -337,14 +353,16 @@ pub struct SpotLayout {
     pub opacity: f32,
     /// Heal (tone from the surroundings) rather than Clone or reconstruction.
     pub heal: bool,
-    /// Remove / Fill: the stroke is reconstructed from its surroundings. The device pipeline
-    /// shares the CPU reconstruction for Remove.
+    /// Fill (and Remove from V19): the stroke is reconstructed from its surroundings. The device
+    /// pipeline shares the CPU reconstruction.
     pub fill: bool,
+    /// The stroke is the continuous path through `pts` (V19 on), not just the discs at them.
+    pub joined: bool,
 }
 
 /// `spot`'s layout in a `w × h` output of `frame` (`ppl` = output pixels per long-edge unit);
 /// `None` when it has no points or its box misses the image.
-pub fn layout(spot: &Spot, frame: &Frame, w: usize, h: usize, ppl: f64) -> Option<SpotLayout> {
+pub fn layout(spot: &Spot, frame: &Frame, w: usize, h: usize, ppl: f64, method: HealMethod) -> Option<SpotLayout> {
     let to_out = frame.norm_to_out(w, h);
     let r = radius_px(spot.size, ppl) as f32;
     // Huge finite values can overflow squared-distance arithmetic on either renderer.
@@ -362,7 +380,8 @@ pub fn layout(spot: &Spot, frame: &Frame, w: usize, h: usize, ppl: f64) -> Optio
         .collect();
     pts.dedup();
     pts.first()?;
-    let fill = matches!(spot.mode, SpotMode::Remove | SpotMode::Fill);
+    let rebuilt = method == HealMethod::Rebuilt;
+    let fill = spot.mode == SpotMode::Fill || (rebuilt && spot.mode == SpotMode::Remove);
     let offset = if fill {
         Some((0.0, 0.0))
     } else {
@@ -400,8 +419,9 @@ pub fn layout(spot: &Spot, frame: &Frame, w: usize, h: usize, ppl: f64) -> Optio
         bh: by1 - by0,
         inner: r * (1.0 - feather * 0.8),
         opacity: (spot.opacity / 100.0).clamp(0.0, 1.0) as f32,
-        heal: spot.mode == SpotMode::Heal,
+        heal: !fill && matches!(spot.mode, SpotMode::Heal | SpotMode::Remove),
         fill,
+        joined: rebuilt,
     })
 }
 
@@ -419,10 +439,13 @@ fn fill_box(src: &mut [[f32; 3]], tgt: &[[f32; 3]], alpha: &[f32], bw: usize, bh
     }
 }
 
-/// The distance from the pixel centre (`px`, `py`) to the continuous painted path, including its round end
-/// caps. Input events can be far apart during a fast gesture; treating them as isolated dabs leaves holes in
-/// the edit.
-fn distance(pts: &[(f32, f32)], px: f32, py: f32) -> f32 {
+/// The distance from the pixel centre (`px`, `py`) to the painted stroke: with `joined` (V19 on) the
+/// continuous path through its points, including its round end caps (input events can be far apart during
+/// a fast gesture, and isolated dabs would leave holes in the edit); otherwise the nearest of its points.
+fn distance(pts: &[(f32, f32)], px: f32, py: f32, joined: bool) -> f32 {
+    if !joined {
+        return pts.iter().map(|p| ((px - p.0).powi(2) + (py - p.1).powi(2)).sqrt()).fold(f32::MAX, f32::min);
+    }
     let Some(&first) = pts.first() else { return f32::MAX };
     let mut distance_squared = (px - first.0).powi(2) + (py - first.1).powi(2);
     for pair in pts.windows(2) {
@@ -439,13 +462,13 @@ fn distance(pts: &[(f32, f32)], px: f32, py: f32) -> f32 {
 /// allocated) unless `l` is a Heal or Remove spot under [`HealMethod::Pinned`] whose box fits the
 /// pinned heal's working memory ([`pinned::fits`]).
 fn pinned_distances(l: &SpotLayout, method: HealMethod) -> Vec<f32> {
-    if !l.heal || method != HealMethod::Pinned || !pinned::fits(l.bw, l.bh) {
+    if !l.heal || !method.pinned() || !pinned::fits(l.bw, l.bh) {
         return Vec::new();
     }
     let mut d = Vec::with_capacity(l.bw * l.bh);
     for y in 0..l.bh {
         for x in 0..l.bw {
-            d.push(distance(&l.pts, (l.bx + x) as f32 + 0.5, (l.by + y) as f32 + 0.5));
+            d.push(distance(&l.pts, (l.bx + x) as f32 + 0.5, (l.by + y) as f32 + 0.5, l.joined));
         }
     }
     d
@@ -456,7 +479,7 @@ fn pinned_distances(l: &SpotLayout, method: HealMethod) -> Vec<f32> {
 pub fn apply(img: &mut Rgb32f, spots: &[Spot], frame: &Frame, ppl: f64, method: HealMethod) {
     let (w, h) = (img.width, img.height);
     for spot in spots {
-        let Some(l) = layout(spot, frame, w, h, ppl) else {
+        let Some(l) = layout(spot, frame, w, h, ppl, method) else {
             continue;
         };
         if l.opacity <= 0.0 {
@@ -478,7 +501,7 @@ pub fn spot_reads(l: &SpotLayout, offset: (f32, f32), method: HealMethod, w: usi
     let reach = |d: f32| {
         let d = f64::from(d);
         match method {
-            HealMethod::Pinned => (d.round(), d.round()),
+            HealMethod::Pinned | HealMethod::Rebuilt => (d.round(), d.round()),
             HealMethod::Averaged => (d.floor(), d.ceil() + 1.0),
         }
     };
@@ -500,12 +523,12 @@ pub fn spot_reads(l: &SpotLayout, offset: (f32, f32), method: HealMethod, w: usi
 /// `l` is in output pixels and `offset` is the resolved source offset (auto-chosen already when the
 /// spot's is `None`). The crop must hold [`spot_reads`] of the spot.
 pub fn apply_spot(img: &mut Rgb32f, origin: (usize, usize), l: SpotLayout, offset: (f32, f32), method: HealMethod) {
-    let pinned = method == HealMethod::Pinned;
+    let pinned = method.pinned();
     // (empty unless the pinned heal will use it: a box too big for its working memory gets the
     // averaged heal without the plane being built)
     let dist = pinned_distances(&l, method);
     let pinned_heal = !dist.is_empty();
-    let SpotLayout { r, pts, bx: bx0, by: by0, bw, bh, inner, opacity, heal, fill, .. } = l;
+    let SpotLayout { r, pts, bx: bx0, by: by0, bw, bh, inner, opacity, heal, fill, joined, .. } = l;
     // (V14 reads whole pixels: between them, bilinear sampling averages the source's grain away)
     let offset = if pinned { (offset.0.round(), offset.1.round()) } else { offset };
     let (ox, oy) = origin;
@@ -516,7 +539,7 @@ pub fn apply_spot(img: &mut Rgb32f, origin: (usize, usize), l: SpotLayout, offse
     for y in 0..bh {
         for x in 0..bw {
             let (px, py) = ((bx0 + x) as f32 + 0.5, (by0 + y) as f32 + 0.5);
-            let d = dist.get(y * bw + x).copied().unwrap_or_else(|| distance(&pts, px, py));
+            let d = dist.get(y * bw + x).copied().unwrap_or_else(|| distance(&pts, px, py, joined));
             alpha[y * bw + x] = (1.0 - smooth(inner, r, d)) * opacity;
             src[y * bw + x] = img.sample_bilinear(px + offset.0 - ox as f32, py + offset.1 - oy as f32);
             tgt[y * bw + x] = img.get(bx0 + x - ox, by0 + y - oy);
@@ -583,7 +606,7 @@ mod tests {
     use super::*;
 
     /// Both processes' spot rendering (before and from V14).
-    const BOTH: [HealMethod; 2] = [HealMethod::Averaged, HealMethod::Pinned];
+    const BOTH: [HealMethod; 3] = [HealMethod::Averaged, HealMethod::Pinned, HealMethod::Rebuilt];
 
     /// A hard-edged spot of every mode at opacity 0, in the middle and at a corner, leaves every
     /// pixel as it was, with either heal.
@@ -681,7 +704,13 @@ mod tests {
             ..Default::default()
         };
         let mut result = original.clone();
-        apply(&mut result, std::slice::from_ref(&sparse), &frame, frame.px_per_long(w), HealMethod::Averaged);
+        // before V19 a stroke is the discs at its points, as saved edits were rendered
+        for method in [HealMethod::Averaged, HealMethod::Pinned] {
+            let mut discs = original.clone();
+            apply(&mut discs, std::slice::from_ref(&sparse), &frame, frame.px_per_long(w), method);
+            assert_eq!(discs.get(80, 65), original.get(80, 65), "{method:?}");
+        }
+        apply(&mut result, std::slice::from_ref(&sparse), &frame, frame.px_per_long(w), HealMethod::Rebuilt);
         for x in 32..128 {
             assert!(result.get(x, 65)[0] > 0.75, "unpainted gap at x={x}");
         }
@@ -689,7 +718,7 @@ mod tests {
         let mut duplicated = sparse.clone();
         duplicated.points.insert(1, sparse.points[0]);
         let mut again = original;
-        apply(&mut again, &[duplicated], &frame, frame.px_per_long(w), HealMethod::Averaged);
+        apply(&mut again, &[duplicated], &frame, frame.px_per_long(w), HealMethod::Rebuilt);
         assert_eq!(result.data, again.data);
     }
 
@@ -702,7 +731,7 @@ mod tests {
             source_offset: Some(Point::new(1e30, -1e30)),
             ..Default::default()
         };
-        let layout = layout(&spot, &frame, 100, 100, 100.0).unwrap();
+        let layout = layout(&spot, &frame, 100, 100, 100.0, HealMethod::Rebuilt).unwrap();
         assert_eq!(layout.pts.len(), 1);
         assert!(layout.offset.is_none());
         let mut image = Rgb32f::from_fn(100, 100, |x, y| [x as f32 / 100.0, y as f32 / 100.0, 0.3]);
@@ -724,10 +753,15 @@ mod tests {
         let spot = Spot { points, size: 0.06, feather: 50.0, source_offset: Some(Point::new(0.0, 0.08)), ..Default::default() };
         let frame = Frame::new(w, h, &DevelopSettings::default(), true);
         let mut removed = damaged.clone();
-        apply(&mut removed, std::slice::from_ref(&spot), &frame, frame.px_per_long(w), HealMethod::Averaged);
+        apply(&mut removed, std::slice::from_ref(&spot), &frame, frame.px_per_long(w), HealMethod::Rebuilt);
         let mut expected = damaged.clone();
-        apply(&mut expected, &[Spot { mode: SpotMode::Fill, ..spot }], &frame, frame.px_per_long(w), HealMethod::Averaged);
-        assert_eq!(removed.data, expected.data, "Remove must reconstruct, including old edits with stored source offsets");
+        apply(&mut expected, &[Spot { mode: SpotMode::Fill, ..spot.clone() }], &frame, frame.px_per_long(w), HealMethod::Rebuilt);
+        assert_eq!(removed.data, expected.data, "Remove must reconstruct, whatever source offset is stored");
+        // an edit saved on an older process keeps healing from its source
+        for method in [HealMethod::Averaged, HealMethod::Pinned] {
+            let old = layout(&spot, &frame, w, h, frame.px_per_long(w), method).expect("on the image");
+            assert!(old.heal && !old.fill && old.offset.is_some_and(|o| o.1 > 0.0), "{method:?}: {old:?}");
+        }
         let error = (50..80).map(|y| (removed.get(80, y)[0] - clean.get(80, y)[0]).abs()).sum::<f32>() / 30.0;
         assert!(error < 0.025, "dark remnants in the reconstructed stroke: {error}");
         assert_eq!(removed.get(10, 10), damaged.get(10, 10), "unpainted pixels stay unchanged");
@@ -781,7 +815,7 @@ mod tests {
                 });
                 let mut whole = original.clone();
                 apply(&mut whole, std::slice::from_ref(spot), &frame, ppl, method);
-                let l = layout(spot, &frame, w, h, ppl).expect("on the image");
+                let l = layout(spot, &frame, w, h, ppl, method).expect("on the image");
                 let offset = l.offset.expect("manual source");
                 let [x0, y0, x1, y1] = spot_reads(&l, offset, method, w, h);
                 let mut crop = Rgb32f::from_fn(x1 - x0, y1 - y0, |x, y| original.get(x0 + x, y0 + y));
@@ -984,7 +1018,7 @@ mod tests {
         let reads = |b: usize, n: usize, o: f32, method: HealMethod| -> (i64, i64) {
             let at = |i: usize| (b + i) as f32 + o;
             match method {
-                HealMethod::Pinned => (b as i64 + o.round() as i64, (b + n - 1) as i64 + o.round() as i64),
+                HealMethod::Pinned | HealMethod::Rebuilt => (b as i64 + o.round() as i64, (b + n - 1) as i64 + o.round() as i64),
                 HealMethod::Averaged => {
                     let last = at(n - 1);
                     (at(0).floor() as i64, last.floor() as i64 + i64::from(last.fract() > 0.0))
@@ -997,7 +1031,7 @@ mod tests {
             let (ox, oy) = (300.0 + 11.0 * f, -200.0 - 5.0 * f);
             let spot = spot_at(cx / 4000.0, cy / 3000.0, 12.3 / 4000.0, Some(Point::new(ox / 4000.0, oy / 3000.0)));
             let win = PixelWindow { x: 1995, y: 1495, w: 10, h: 10 };
-            let l = layout(&spot, &frame, fw, fh, ppl).expect("a spot inside the image");
+            let l = layout(&spot, &frame, fw, fh, ppl, HealMethod::Pinned).expect("a spot inside the image");
             let (dx, dy) = l.offset.expect("an explicit source");
             for process in [Process::V13, Process::V14] {
                 let s = DevelopSettings { process: process.version(), ..with_spots(vec![spot.clone()]) };
@@ -1027,6 +1061,7 @@ mod tests {
             opacity: 1.0,
             heal,
             fill: false,
+            joined: false,
         };
         for (bw, bh) in [(MAX_SPOT_SPAN, MAX_SPOT_SPAN), (usize::MAX, 2)] {
             assert_eq!(pinned_distances(&l(bw, bh, true), HealMethod::Pinned).capacity(), 0, "{bw} × {bh}");

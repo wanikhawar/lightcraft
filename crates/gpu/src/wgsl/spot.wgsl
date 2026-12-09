@@ -61,20 +61,12 @@ fn spot_prep(@builtin(global_invocation_id) gid: vec3<u32>) {
     let gy = pu(3u) + gid.y;
     let px = f32(gx) + 0.5;
     let py = f32(gy) + 0.5;
+    // (the discs at the points: the continuous path of V19 on runs on the CPU)
     var d = f32_max();
     for (var k = 0u; k < pu(6u); k++) {
-        let a = vec2<f32>(pts[2u * k], pts[2u * k + 1u]);
-        let q = vec2<f32>(px, py);
-        var nearest = a;
-        if (k + 1u < pu(6u)) {
-            let b = vec2<f32>(pts[2u * (k + 1u)], pts[2u * (k + 1u) + 1u]);
-            let delta = b - a;
-            let length_squared = dot(delta, delta);
-            if (length_squared > 0.0) {
-                nearest = a + delta * clamp(dot(q - a, delta) / length_squared, 0.0, 1.0);
-            }
-        }
-        d = min(d, length(q - nearest));
+        let ex = px - pts[2u * k];
+        let ey = py - pts[2u * k + 1u];
+        d = min(d, sqrt(ex * ex + ey * ey));
     }
     let alpha = (1.0 - spot_smooth(pf(8u), pf(7u), d)) * pf(9u);
     al[i] = alpha;

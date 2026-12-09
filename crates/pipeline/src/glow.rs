@@ -16,6 +16,13 @@ pub fn key(s: &DevelopSettings) -> String {
     if active(s) { format!("{:?}:{}", s.effects.glow, s.light.exposure) } else { String::new() }
 }
 
+/// What of Glow decides the extracted seed (the knee, exposure gain and Diffusion flag): the other
+/// controls only shape the light scattered from it.
+pub fn seed_key(s: &DevelopSettings) -> (u32, u32, bool) {
+    let (threshold, exposure, diffusion) = extraction_settings(s);
+    (threshold.to_bits(), exposure.to_bits(), diffusion)
+}
+
 fn bounded(v: f64, lo: f64, hi: f64, default: f64) -> f32 {
     if v.is_finite() { v.clamp(lo, hi) as f32 } else { default as f32 }
 }
@@ -119,18 +126,21 @@ impl Extraction {
         }
     }
 
-    /// The light field once every tile of the frame was added. `None` when `px_per_long` is unusable.
-    pub fn finish(self, s: &DevelopSettings, px_per_long: f64) -> Option<Field> {
-        if !usable(s, self.full, px_per_long) {
-            return None;
-        }
+    /// The seed once every tile of the frame was added ([`field_of_seed`] scatters it).
+    pub fn into_seed(self) -> Rgb32f {
         let mut seed = self.sum;
         for (p, n) in seed.data.iter_mut().zip(&self.count) {
             let n = n.max(1.0);
             *p = p.map(|v| v / n);
         }
-        Some(field_from_seed(seed, s, self.full, px_per_long))
+        seed
     }
+}
+
+/// The light field scattered from the `seed` of the frame `full`. `None` when Glow is off or
+/// `px_per_long` is unusable.
+pub fn field_of_seed(seed: Rgb32f, s: &DevelopSettings, full: (usize, usize), px_per_long: f64) -> Option<Field> {
+    usable(s, full, px_per_long).then(|| field_from_seed(seed, s, full, px_per_long))
 }
 
 fn field_from_seed(mut seed: Rgb32f, s: &DevelopSettings, full: (usize, usize), px_per_long: f64) -> Field {

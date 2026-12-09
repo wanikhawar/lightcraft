@@ -933,7 +933,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add Remove Spot",
             [],
             None,
-            "{mode?: remove|heal|clone|fill (content-aware), points: [[x,y],…], size?: fraction of long edge, feather?, opacity?, source?: [dx,dy] (default: the best match nearby)} — selects the new spot; returns {index}",
+            "{mode?: remove|heal|clone|fill (content-aware), points: [[x,y],…], size?: fraction of long edge, feather?, opacity?, source?: [dx,dy] (Heal / Clone; default: the best match nearby)} — selects the new spot; returns {index, ignored?: names of parameters the mode does not use}",
             has_active,
             |s, p| {
                 let mode: SpotMode =
@@ -958,15 +958,16 @@ pub fn specs() -> Vec<CommandSpec> {
                     source_offset: point(p, "source"),
                 };
                 let mut dd = (*s.develop_of(id).unwrap_or_default()).clone();
-                if spot.source_offset.is_none() && matches!(spot.mode, SpotMode::Heal | SpotMode::Clone) {
+                if spot.source_offset.is_none() && dd.spot_uses_source(spot.mode) {
                     // resolve the automatic source now: it gets a pin and stays put at every size
                     spot.source_offset = pick_source(s, id, &dd, &spot, None);
                 }
+                let ignored = p.get("source").is_some() && !dd.spot_uses_source(spot.mode);
                 dd.spots.push(spot);
                 let n = dd.spots.len();
                 s.set_develop(id, dd, "Remove")?;
                 s.active_spot = Some(n - 1);
-                Ok(json!({"index": n - 1}))
+                Ok(spot_result(n - 1, if ignored { &["source"] } else { &[] }))
             }
         ),
         cmd!("spot.select", "Select Spot", [], None, "{index|null}", has_active, |s, p| {
@@ -983,7 +984,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Spot",
             [],
             None,
-            "{index? (the selected spot), move?: [dx,dy] (the target, normalized), source?: [dx,dy] (offset from the target), moveSource?: [dx,dy], size?, feather?, opacity?, mode?}",
+            "{index? (the selected spot), move?: [dx,dy] (the target, normalized), source?: [dx,dy] (offset from the target), moveSource?: [dx,dy], size?, feather?, opacity?, mode?} — returns {index, ignored?: names of parameters the mode does not use}",
             has_active,
             |s, p| {
                 let c = "spot.update";
@@ -992,9 +993,11 @@ pub fn specs() -> Vec<CommandSpec> {
                     Some(m) => Some(serde_json::from_value(m.clone()).map_err(|e| bad(c, e.to_string()))?),
                     None => None,
                 };
-                let source = if matches!(mode, Some(SpotMode::Heal | SpotMode::Clone)) {
-                    let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
-                    let settings = s.develop_of(id).unwrap_or_default();
+                let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
+                let settings = s.develop_of(id).unwrap_or_default();
+                let uses_source = mode.or_else(|| settings.spots.get(i).map(|sp| sp.mode)).is_some_and(|m| settings.spot_uses_source(m));
+                let ignored: Vec<&str> = ["source", "moveSource"].into_iter().filter(|k| !uses_source && p.get(*k).is_some()).collect();
+                let source = if mode.is_some() && uses_source {
                     let mut spot = settings.spots[i].clone();
                     spot.mode = mode.unwrap_or(spot.mode);
                     // pick the source for the geometry the edit will produce, not the old one
@@ -1032,7 +1035,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                     Ok(())
                 })?;
-                Ok(json!({"index": i}))
+                Ok(spot_result(i, &ignored))
             }
         ),
         cmd!(
@@ -1048,7 +1051,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
                 let dd = (*s.develop_of(id).unwrap_or_default()).clone();
                 let spot = dd.spots[i].clone();
-                if !matches!(spot.mode, SpotMode::Heal | SpotMode::Clone) {
+                if !dd.spot_uses_source(spot.mode) {
                     return Err(bad(c, "automatic reconstruction has no manual source; choose Heal or Clone"));
                 }
                 let next = pick_source(s, id, &dd, &spot, spot.source_offset).ok_or_else(|| bad(c, "no other source fits in the photo"))?;
@@ -1211,7 +1214,15 @@ fn thin_spot_points(pts: &[Point], size: f64, (w, h): (f64, f64)) -> Vec<Point> 
     out
 }
 
-/// An automatic source for `spot` on photo `id` (a small proxy of the photo, framed by `d`).
+/// `{index}` of a spot command, naming under `ignored` the parameters the spot's mode does not use.
+fn spot_result(index: usize, ignored: &[&str]) -> Value {
+    let mut v = json!({"index": index});
+    if !ignored.is_empty() {
+        v["ignored"] = json!(ignored);
+    }
+    v
+}
+
 /// The `move` and `size` of a `spot.update`: used both to choose a Heal / Clone source for the
 /// geometry the edit produces and to commit that geometry, so the two never differ.
 fn apply_target_geometry(spot: &mut Spot, p: &Value) {
@@ -1223,6 +1234,7 @@ fn apply_target_geometry(spot: &mut Spot, p: &Value) {
     }
 }
 
+/// An automatic source for `spot` on photo `id` (a small proxy of the photo, framed by `d`).
 fn pick_source(s: &mut Session, id: crate::PhotoId, d: &lightcraft_develop::DevelopSettings, spot: &Spot, avoid: Option<Point>) -> Option<Point> {
     let src = s.source_now(id, crate::media::SourceLevel::Thumb).ok()?;
     let info = s.source_info(id);

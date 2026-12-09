@@ -3,7 +3,7 @@ use super::{
     pos2, section_header, vec2,
 };
 use crate::state::InteractionOwner;
-use crate::widgets::slider_salted;
+use crate::widgets::{HitArea, slider_salted};
 
 /// Commit a slider interaction: begin → live updates → end, so a drag is one undo step, and a typed value, a key
 /// step or a reset (which begin and stop at once) is one too. An abandoned drag cancels the interaction it began,
@@ -226,9 +226,11 @@ pub(super) fn effect_group(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str,
     let t = Tokens::get(ui.ctx());
     let (outer, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
     let r = outer.shrink2(vec2(16.0, 2.0));
-    let resp = ui.interact(r, ui.scope_id().with(("effectGroup", id)), Sense::click());
-    crate::widgets::announce_disclosure(&resp, true, open, crate::i18n::tr(title));
-    register(ui, format!("effectGroup:{id}"), r);
+    // the framework senses it and draws the keyboard focus ring
+    let resp = HitArea::new(crate::i18n::tr(title), ui.scope_id().with(("effectGroup", id)))
+        .widget(format!("effectGroup:{id}"))
+        .expanded(open)
+        .show_at(ui, r);
     if resp.hovered() {
         ui.painter().rect_filled(r, 4.0, t.hover);
     }
@@ -239,6 +241,7 @@ pub(super) fn effect_group(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str,
         t.text_dim,
     );
     ui.painter().text(pos2(r.left() + 24.0, r.center().y), egui::Align2::LEFT_CENTER, crate::i18n::tr(title), t.semibold(12.5), t.text_label);
+    resp.face_under_ring();
     if resp.on_hover_text(crate::i18n::tr("Show advanced controls")).clicked() {
         app.ui.toggle_flyout(&key);
         open = !open;
@@ -558,8 +561,13 @@ pub(super) fn header_buttons(ui: &mut egui::Ui, bw: bool, hdr: bool, reset_tip: 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             for &(id, label, active) in row {
-                let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 32.0), egui::Sense::click());
-                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, crate::i18n::tr(label)));
+                let (_, rect) = ui.allocate_space(egui::vec2(width, 32.0));
+                let mut area = HitArea::new(crate::i18n::tr(label), ui.scope_id().with(("editHeader", id))).widget(format!("button:{id}"));
+                // B&W and HDR are toggles
+                if matches!(id, "bw" | "hdr") {
+                    area = area.selected(active);
+                }
+                let response = area.show_at(ui, rect);
                 let fill = if active {
                     t.button.lerp_to_gamma(t.accent, 0.32)
                 } else if response.hovered() {
@@ -570,7 +578,7 @@ pub(super) fn header_buttons(ui: &mut egui::Ui, bw: bool, hdr: bool, reset_tip: 
                 ui.painter().rect(rect, 6.0, fill, egui::Stroke::new(1.0, if active { t.accent } else { t.field_border }), egui::StrokeKind::Inside);
                 let text = ui.painter().layout(crate::i18n::tr(label).to_string(), t.font(12.0), t.text, (width - 12.0).max(1.0));
                 ui.painter().with_clip_rect(rect.shrink(2.0)).galley(rect.center() - text.size() / 2.0, text, t.text);
-                crate::widgets::register(ui, format!("button:{id}"), response.rect);
+                response.face_under_ring();
                 let response = if id == "reset" { response.on_hover_text(reset_tip) } else { response };
                 match id {
                     "auto" => clicks.auto = response.clicked(),

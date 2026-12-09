@@ -236,17 +236,17 @@ window sizes; full Lightroom visual parity is not claimed.
 
 ## Retouch quality and workflow follow-up
 
-Remove reconstructs its painted region; Heal and Clone retain editable source pins. Sparse input
-points form a continuous path on CPU and GPU. Consecutive reconstructions share one device readback
-and upload while retaining edit order; zero-opacity corrections skip rendering work. Source picking
-is limited to Heal / Clone, including when an automatic correction changes to a manual mode.
+From process V19, Remove reconstructs its painted region and sparse input points form a continuous
+path on CPU and GPU; older processes keep healing Remove from a source and painting the discs at the
+points (`docs/process-versions.md`). Heal and Clone retain editable source pins. Consecutive
+reconstructions share one device readback and upload while retaining edit order; zero-opacity
+corrections skip rendering work. Source picking is limited to the modes that read a source.
 
-The Remove panel offers dust and blemish detection under More options. Missing face-detector
+The Remove panel offers dust and blemish detection as buttons of their own. Missing face-detector
 weights open Settings > Faces without downloading anything or changing the photo. Clear All
 (`spot.clear`) is one undo step and leaves an empty history unchanged. Pin-display menus work
 both as panel dropdowns and nested inside the masking-overlay popover.
 
 Fast pointer gestures retain their press position and show a continuous, round-ended preview
 before committing one correction on release. Idle frames do not add duplicate path points.
-Heal opacity mixes the same reconstructed tone at every strength. Render cache version 77
-invalidates previews made with the previous retouch algorithm.
+Heal opacity mixes the same reconstructed tone at every strength.
