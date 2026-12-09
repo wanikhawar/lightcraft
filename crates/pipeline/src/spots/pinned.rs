@@ -303,9 +303,9 @@ mod tests {
         }
         // V14 and every later process keep the pinned heal
         for p in Process::ALL.into_iter().filter(|p| *p >= Process::V14) {
-            assert_eq!(HealMethod::of(&on(p)), HealMethod::Pinned, "{p:?}");
+            assert!(HealMethod::of(&on(p)).pinned(), "{p:?}");
         }
-        assert_eq!(HealMethod::of(&DevelopSettings::default()), HealMethod::Pinned, "new photos get the latest process");
+        assert!(HealMethod::of(&DevelopSettings::default()).pinned(), "new photos get the latest process");
     }
 
     /// Given a spot on a brightness ramp and a source on a flat area, the healed patch meets the
