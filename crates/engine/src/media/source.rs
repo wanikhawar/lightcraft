@@ -1,7 +1,8 @@
 use super::{Arc, DcpProfile, Deserialize, DevelopSettings, MediaKind, Photo, Rgb32f, Rgba8, Serialize, SourceInfo};
 
 /// Bump when the pipeline's output changes, to invalidate cached thumbnails.
-/// 93: continuous retouch paths, automatic reconstruction and Glow change existing pixels.
+/// 94: continuous retouch paths and Glow change existing pixels.
+/// 93: a camera look is fitted and rendered without the file's baseline exposure on top (Fujifilm RAF skies stay neutral).
 /// 92: a conditional-median tone fallback pooled over more than half a stop is refused (#3618).
 /// 91: bundled Nikon D780, D750 and D90 camera profiles (#2093).
 /// 90: use accepted lens geometry when fitting a CR3 camera look against the embedded JPEG (#3138).

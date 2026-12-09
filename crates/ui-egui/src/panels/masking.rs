@@ -453,13 +453,15 @@ fn creation_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, close: Option<egui:
     divider(ui);
     ui.add_space(8.0);
     mask_creation_row(ui, "landscape", "Landscape", Icon::Sky, false);
+    // (a build without segmentation offers no Object or Describe)
+    let ai = lightcraft_engine::segment::Segmenter::AVAILABLE;
     for (kind, label, icon) in [
         ("object", "Object", Icon::ObjectSelection),
         ("brush", "Brush", Icon::Brush),
         ("linear", "Linear Gradient", Icon::Linear),
         ("radial", "Radial Gradient", Icon::Radial),
     ] {
-        if mask_creation_row(ui, kind, label, icon, true).clicked() {
+        if (ai || kind != "object") && mask_creation_row(ui, kind, label, icon, true).clicked() {
             create_mask(app, ui, kind, close);
         }
     }
@@ -479,7 +481,7 @@ fn creation_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, close: Option<egui:
             }
         });
     }
-    if mask_creation_row(ui, "prompt", "Describe", Icon::Pencil, true).clicked() {
+    if ai && mask_creation_row(ui, "prompt", "Describe", Icon::Pencil, true).clicked() {
         create_mask(app, ui, "prompt", close);
     }
     ui.add_space(8.0);
@@ -1950,10 +1952,10 @@ fn component_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, op: &str, scope: i
         }
         enabled && shown.ran
     };
-    if item(ui, "object", crate::i18n::tr("Object")) {
+    if lightcraft_engine::segment::Segmenter::AVAILABLE && item(ui, "object", crate::i18n::tr("Object")) {
         start_object(app, ui.ctx(), op);
     }
-    if item(ui, "prompt", crate::i18n::tr("Describe…")) {
+    if lightcraft_engine::segment::Segmenter::AVAILABLE && item(ui, "prompt", crate::i18n::tr("Describe…")) {
         start_describe(app, op);
     }
     for (kind, label) in [
