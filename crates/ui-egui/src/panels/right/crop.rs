@@ -967,7 +967,7 @@ mod red_eye_controls_flow_tests;
 mod crop_overlay_flow_tests;
 
 /// Compact tool action with the same command and automation target as its text counterpart.
-fn crop_icon(ui: &mut egui::Ui, id: &str, icon: Icon, label: &str, active: bool) -> egui::Response {
+fn crop_icon(ui: &mut egui::Ui, id: &str, icon: Icon, label: &str, active: bool) -> crate::widgets::IconButtonOutput {
     let response = crate::widgets::icon_button(ui, id, icon, egui::vec2(34.0, 32.0), active, true, crate::i18n::tr(label));
     register(ui, format!("button:{id}"), response.rect);
     response
