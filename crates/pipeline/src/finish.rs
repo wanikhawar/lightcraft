@@ -662,7 +662,7 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
             d = apply_light(d, light.as_ref(), preview_light.as_ref(), exact, srgb);
 
             // --- process V18: Whites and the tone curves, hue-preserving
-            d = fp.curve_stage.as_ref().map_or(d, |stage| stage.apply(d));
+            d = fp.curve_stage.as_ref().map_or(d, |stage| if exact { stage.apply(d) } else { stage.apply_with(d, &|v| encode_srgb(srgb, v)) });
             if stop_after_curves && fp.sample_at_curve_stage {
                 let pro = mul3(&to_pro, d);
                 // (above SDR white stays above 1, beyond the curve's axes, as on the output path)

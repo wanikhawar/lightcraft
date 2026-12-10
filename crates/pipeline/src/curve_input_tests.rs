@@ -281,3 +281,15 @@ fn proraw_whites_moves_the_input_histogram_once() {
     assert!(moved_out > 1.0, "Whites brightens the ProRAW render: {o0} -> {o1}");
     assert!(moved_in < 1.15 * moved_out, "the input histogram moves {moved_in} bins for the render's {moved_out}");
 }
+
+#[test]
+fn colour_tools_after_the_curve_stage_leave_the_v18_key_alone() {
+    let mut s = DevelopSettings { process: Process::V18.version(), ..Default::default() };
+    let key = CurveInput::Master.settings_key(&s);
+    s.color.saturation = 60.0;
+    s.vignette.amount = -30.0;
+    assert_eq!(CurveInput::Master.settings_key(&s), key, "the colour tools come after V18's sample");
+    s.process = Process::V17.version();
+    let v17 = CurveInput::Master.settings_key(&DevelopSettings { process: Process::V17.version(), ..Default::default() });
+    assert_ne!(CurveInput::Master.settings_key(&s), v17, "up to V17 they come before the sample");
+}

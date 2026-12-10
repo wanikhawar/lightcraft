@@ -256,16 +256,23 @@ impl CurveStage {
         Some(CurveStage { chan, base, refine, whites })
     }
 
-    /// Linear Rec.2020 in and out (display referred, after the tone map).
+    /// Linear Rec.2020 in and out (display referred, after the tone map), with the exact sRGB encode.
+    pub fn apply(&self, d: [f32; 3]) -> [f32; 3] {
+        self.apply_with(d, &linear_to_srgb)
+    }
+
+    /// [`CurveStage::apply`] with `encode` as the linear → sRGB transfer (the preview passes its table; the
+    /// decodes stay exact).
     ///
     /// The curves are looked up on the colour clamped to [0, 1] in linear ProPhoto; whatever a channel had
-    /// above white is added back after them, so HDR input keeps slope 1 above white and is not clipped by an
-    /// active curve (`hdr_values_keep_slope_one_above_white`).
-    pub fn apply(&self, d: [f32; 3]) -> [f32; 3] {
+    /// above white, or below black, is added back after them, so HDR input keeps slope 1 above white, a
+    /// saturated colour outside ProPhoto keeps its negative part, and neither is clipped by an active curve
+    /// (`hdr_values_keep_slope_one_above_white`, `negative_components_survive_the_curves`).
+    pub fn apply_with(&self, d: [f32; 3], encode: &dyn Fn(f32) -> f32) -> [f32; 3] {
         let (to, from) = matrices();
         let p = mul3(to, d);
         let pc = p.map(|v| v.clamp(0.0, 1.0));
-        let e = pc.map(linear_to_srgb);
+        let e = pc.map(encode);
         let (mut hi, mut lo) = (0usize, 0usize);
         for k in 1..3 {
             if e[k] > e[hi] {
@@ -276,13 +283,13 @@ impl CurveStage {
             }
         }
         let base = hue_preserving(&self.base, e, pc, hi, lo);
-        let curved: [f32; 3] = std::array::from_fn(|k| self.chan[k].eval(linear_to_srgb(base[k])));
+        let curved: [f32; 3] = std::array::from_fn(|k| self.chan[k].eval(encode(base[k])));
         let lin = |v: [f32; 3]| v.map(|x| srgb_to_linear(x.clamp(0.0, 1.0)));
         let mut q = lin(curved);
         if self.refine < 1.0 {
             // the saturation back towards the input's after Whites, at the curves' luminance
             let reference = match &self.whites {
-                Some(w) => hue_preserving(w, e, pc, hi, lo).map(linear_to_srgb),
+                Some(w) => hue_preserving(w, e, pc, hi, lo).map(encode),
                 None => e,
             };
             let r = lin(crate::finish::refine_saturation(reference, curved, self.refine));
@@ -293,6 +300,9 @@ impl CurveStage {
         for (k, v) in q.iter_mut().enumerate() {
             if let Some(over) = p.get(k).filter(|x| **x > 1.0) {
                 *v += over - 1.0;
+            }
+            if let Some(under) = p.get(k).filter(|x| **x < 0.0) {
+                *v += under;
             }
         }
         mul3(from, q)
@@ -569,6 +579,15 @@ mod tests {
         let stage = CurveStage::new(&with_whites(-50.0)).expect("Whites set");
         let (a, b) = (stage.apply([2.0; 3]), stage.apply([3.0; 3]));
         assert!((b[0] - a[0] - 1.0).abs() < 1e-3, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn negative_components_survive_the_curves() {
+        // a saturated colour outside ProPhoto: its below-black part must not vanish when Whites is set
+        let stage = CurveStage::new(&with_whites(40.0)).expect("Whites set");
+        let (to, from) = matrices();
+        let out = mul3(to, stage.apply(mul3(from, [0.5, 0.3, -0.05])));
+        assert!(out[2] < 0.0, "{out:?}");
     }
 
     #[test]
