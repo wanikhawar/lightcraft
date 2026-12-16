@@ -1801,7 +1801,8 @@ mod tests {
         assert_eq!(l.cells[3].left(), 4.0);
         assert!(l.cells[3].top() > l.cells[0].bottom() + HEADER_H - 1.0);
         assert!((l.cells[0].width() - l.cells[0].height()).abs() < 0.01);
-        assert_eq!(resolve_group(GroupBy::Auto, 220.0), GroupBy::Day);
+        assert_eq!(resolve_group(GroupBy::Auto, 220.0), GroupBy::Auto);
+        assert_eq!(resolve_group(GroupBy::Day, 90.0), GroupBy::Day);
         assert_eq!(resolve_group(GroupBy::Auto, 120.0), GroupBy::Month);
         assert_eq!(resolve_group(GroupBy::Auto, 90.0), GroupBy::Year);
         assert_eq!(resolve_group(GroupBy::None, 220.0), GroupBy::None);

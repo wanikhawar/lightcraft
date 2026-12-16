@@ -281,6 +281,12 @@ mod tests {
         assert_eq!(group_label("2026-09-29"), "Tuesday, 29 September 2026");
         assert_eq!(group_label("2026-02"), "February 2026");
         assert_eq!(group_label("2026"), "2026");
+        assert_eq!(group_label("2026-09-01/2026-09-18"), "September 2026, 1–18");
+        assert_eq!(group_label("2026-09-05/2026-09-05"), "September 2026, 5");
+        // an interval that doesn't read is shown as it is, never sliced mid-character
+        assert_eq!(group_label("2026-13-01/2026-09-18"), "2026-13-01/2026-09-18");
+        assert_eq!(group_label("2026-09-01é2026-09-1"), "2026-09-01é2026-09-1");
+        assert_eq!(group_label("2026-09-0é/2026-09-1"), "2026-09-0é/2026-09-1");
         assert_eq!(group_label(""), "Unknown Date");
         // non-ASCII keys of a date's length used to be sliced mid-character
         assert_eq!(group_label("2024-01é0"), "2024-01é0");
@@ -412,7 +418,11 @@ mod tests {
         );
         assert_eq!(day[0].label, "Wednesday, 30 September 2026");
         assert_eq!(day[4].label, "Unknown Date");
-        assert_eq!(c.date_runs(&ids, SortKey::CaptureDate, GroupBy::Auto), day);
+        // Auto is days with the sparse neighbours of a month folded: here all of September
+        assert_eq!(
+            shape(&c.date_runs(&ids, SortKey::CaptureDate, GroupBy::Auto)),
+            vec![("2026-09".into(), 0, 3), ("2026-08-01".into(), 3, 1), ("2025-12-31".into(), 4, 1), (String::new(), 5, 1)]
+        );
         assert_eq!(
             shape(&c.date_runs(&ids, SortKey::CaptureDate, GroupBy::Month)),
             vec![("2026-09".into(), 0, 3), ("2026-08".into(), 3, 1), ("2025-12".into(), 4, 1), (String::new(), 5, 1)]
@@ -435,5 +445,75 @@ mod tests {
             shape(&c.date_runs(&arranged, SortKey::CaptureDate, GroupBy::Day))[..2],
             [("2026-09-30".into(), 0, 3), ("2026-08-01".into(), 3, 1)]
         );
+    }
+
+    /// Under Auto, neighbouring sparse days of one month share a header, in either direction of
+    /// the list; every other grouping stays one header per day.
+    #[test]
+    fn auto_folds_neighbouring_sparse_days_of_a_month() {
+        // (day, photos that day), in list order
+        let days: [(&str, usize); 9] = [
+            ("2026-09-18", 1),
+            ("2026-09-17", 2),
+            ("2026-09-10", 3),
+            ("2026-09-05", 1),
+            ("2026-09-01", 1),
+            ("2026-08-20", 1),
+            ("2026-07-03", 1),
+            ("2026-07-02", 1),
+            ("", 1),
+        ];
+        let mut c = Catalog::new();
+        let mut ids = Vec::new();
+        for (day, n) in days {
+            for k in 0..n {
+                let id = c.alloc_photo_id();
+                let mut p = Photo::new(id, Source::Demo { scene: 1 }, "a.jpg", "JPEG", 3, 2, "2026-10-01T00:00:00");
+                p.captured = (!day.is_empty()).then(|| format!("{day}T{:02}:00:00", 10 + k));
+                c.apply(Op::AddPhoto { photo: Box::new(p) }).unwrap();
+                ids.push(id);
+            }
+        }
+        let keys = |r: &[DateRun]| r.iter().map(|r| (r.key.as_str().to_string(), r.count)).collect::<Vec<_>>();
+        let key_count = |k: &str, n: usize| (k.to_string(), n);
+        let covers_in_order = |r: &[DateRun], total: usize| {
+            let mut next = 0;
+            for run in r {
+                assert_eq!(run.start, next, "{run:?}");
+                next += run.count;
+            }
+            assert_eq!(next, total);
+        };
+        let forward = c.date_runs(&ids, SortKey::CaptureDate, GroupBy::Auto);
+        assert_eq!(
+            keys(&forward),
+            vec![
+                key_count("2026-09-17/2026-09-18", 3),
+                key_count("2026-09-10", 3),
+                key_count("2026-09-01/2026-09-05", 2),
+                key_count("2026-08-20", 1),
+                key_count("2026-07", 2),
+                key_count("", 1),
+            ]
+        );
+        assert_eq!(forward[0].label, "September 2026, 17–18");
+        assert_eq!(forward[4].label, "July 2026");
+        assert_eq!(forward[3].label, "Thursday, 20 August 2026");
+        covers_in_order(&forward, ids.len());
+
+        let reversed_ids: Vec<_> = ids.iter().rev().copied().collect();
+        let backward = c.date_runs(&reversed_ids, SortKey::CaptureDate, GroupBy::Auto);
+        let mut expected = keys(&forward);
+        expected.reverse();
+        assert_eq!(keys(&backward), expected, "the same headings in the other direction");
+        covers_in_order(&backward, ids.len());
+        // the month is split by a busy day, so neither half claims the whole month
+        assert!(forward.iter().chain(&backward).all(|r| r.key != "2026-09"));
+
+        // explicit grouping never folds
+        let day = c.date_runs(&ids, SortKey::CaptureDate, GroupBy::Day);
+        assert_eq!(day.len(), days.len());
+        assert!(day.iter().all(|r| r.key.len() == 10 || r.key.is_empty()));
+        covers_in_order(&day, ids.len());
     }
 }
