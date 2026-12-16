@@ -161,8 +161,11 @@ fn cap_for(w: usize, h: usize) -> usize {
 /// window applies the same masks as a full-size export, #5527), and is tightened if an upscaled
 /// output or window would exceed the alpha-plane byte bound.
 pub fn max_masks(frame: &Frame, w: usize, h: usize) -> usize {
+    // The recorded original size counts whenever it covers more pixels than the buffer: a cropped fallback decode can
+    // keep the long edge (6000 x 3376 of a 6000 x 4000 photo), so comparing long edges alone would miss it.
+    let area = |w: usize, h: usize| (w as u64).saturating_mul(h as u64);
     let (sw, sh) =
-        frame.native_size.filter(|&(nw, nh)| nw > 0 && nh > 0 && nw.max(nh) > frame.src_w.max(frame.src_h)).unwrap_or((frame.src_w, frame.src_h));
+        frame.native_size.filter(|&(nw, nh)| nw > 0 && nh > 0 && area(nw, nh) > area(frame.src_w, frame.src_h)).unwrap_or((frame.src_w, frame.src_h));
     let source = cap_for(sw, sh);
     let full = frame.view.map_or(source, |v| source.min(cap_for(v.full_w as usize, v.full_h as usize)));
     full.min(cap_for(w, h))

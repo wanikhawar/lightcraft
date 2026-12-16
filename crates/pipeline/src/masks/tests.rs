@@ -779,6 +779,21 @@ fn a_preview_applies_the_same_masks_as_the_full_export() {
         true,
     );
     assert_eq!(max_masks(&proxy, 2560, 1707), orig_cap);
+    // a cropped fallback buffer keeps the original's long edge but has fewer pixels: same cap as the original
+    let cropped = crate::frame_for(
+        &Rgb32f::new(2560, 1440),
+        &crate::SourceInfo { native_long: Some(6000), native_size: Some((6000, 4000)), ..Default::default() },
+        &Default::default(),
+        true,
+    );
+    let full_cropped = crate::frame_for(
+        &Rgb32f::new(6000, 3376),
+        &crate::SourceInfo { native_long: Some(6000), native_size: Some((6000, 4000)), ..Default::default() },
+        &Default::default(),
+        true,
+    );
+    assert_eq!(max_masks(&cropped, 2560, 1440), max_masks(&full_cropped, 6000, 3376));
+    assert_eq!(max_masks(&full_cropped, 6000, 3376), export);
     // fallback when a caller only supplies native_long
     let proxy_long =
         crate::frame_for(&Rgb32f::new(1600, 1067), &crate::SourceInfo { native_long: Some(6000), ..Default::default() }, &Default::default(), true);
