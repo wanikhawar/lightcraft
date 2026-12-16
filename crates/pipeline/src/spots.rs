@@ -65,7 +65,7 @@ fn radius_px(size: f64, ppl: f64) -> f64 {
     (size * ppl).max(1.0)
 }
 
-/// Directions (cos, sin) of the 24 spokes [`ring_stats`] samples along.
+/// Directions (cos, sin) of the 24 spokes [`sample_ring`] samples along.
 pub fn ring_dirs() -> [(f32, f32); 24] {
     std::array::from_fn(|i| {
         let a = i as f32 / 24.0 * std::f32::consts::TAU;
@@ -80,46 +80,62 @@ pub fn score_radii(r: f32) -> [[f32; 3]; 2] {
     [ring(r * 1.05, r * 1.6), ring(r * 0.2, r * 0.9)]
 }
 
-/// Samples of `img` along the spokes at three radii (spoke by spoke); `None` when one falls
+/// Samples of `img` along the spokes at three radii (spoke by spoke); `None` where one falls
 /// outside the image.
-fn ring_stats(img: &Rgb32f, c: (f32, f32), radii: [f32; 3]) -> Option<Vec<[f32; 3]>> {
-    let mut out = Vec::new();
+fn sample_ring(img: &Rgb32f, c: (f32, f32), radii: [f32; 3]) -> Vec<Option<[f32; 3]>> {
+    let mut out = Vec::with_capacity(72);
     for (cos, sin) in ring_dirs() {
         for rr in radii {
             let (x, y) = (c.0 + cos * rr, c.1 + sin * rr);
-            if x < 0.0 || y < 0.0 || x >= img.width as f32 || y >= img.height as f32 {
-                return None;
-            }
-            out.push(img.sample_bilinear(x, y));
+            let outside = x < 0.0 || y < 0.0 || x >= img.width as f32 || y >= img.height as f32;
+            out.push(if outside { None } else { Some(img.sample_bilinear(x, y)) });
         }
     }
-    Some(out)
+    out
 }
 
-fn score(img: &Rgb32f, target: (f32, f32), source: (f32, f32), r: f32) -> f32 {
+/// How well `source` matches the target whose surroundings are `target_ring` (from [`sample_ring`] at
+/// the first of [`score_radii`]), lower is better. Positions outside the image on the target's ring
+/// are left out; `None` when the source's ring is outside the image where the target's is not, or
+/// when no target position is inside. With the whole target ring inside this is what [`ranked_sources`] scores.
+fn score_with(img: &Rgb32f, target_ring: &[Option<[f32; 3]>], source: (f32, f32), r: f32) -> Option<f32> {
     let [around, within] = score_radii(r);
-    let (Some(a), Some(b)) = (ring_stats(img, target, around), ring_stats(img, source, around)) else { return f32::MAX };
-    // also compare the inside of the source against the target's surroundings (texture continuity)
-    let inside = ring_stats(img, source, within);
+    let b = sample_ring(img, source, around);
+    let mut a = Vec::with_capacity(target_ring.len());
     let mut s = 0.0;
-    for (p, q) in a.iter().zip(&b) {
+    for (p, q) in target_ring.iter().zip(&b) {
+        let Some(p) = p else { continue };
+        let q = (*q)?;
         for c in 0..3 {
             let (u, v) = (p[c].max(0.0).sqrt(), q[c].max(0.0).sqrt());
             s += (u - v) * (u - v);
         }
+        a.push(*p);
     }
-    if let Some(ins) = inside {
+    if a.is_empty() {
+        return None;
+    }
+    // also compare the inside of the source against the target's surroundings (texture continuity)
+    let ins: Vec<[f32; 3]> = sample_ring(img, source, within).into_iter().flatten().collect();
+    if !ins.is_empty() {
         let mean_a: f32 = a.iter().map(|p| p[1].max(0.0).sqrt()).sum::<f32>() / a.len() as f32;
         let var: f32 = ins.iter().map(|p| (p[1].max(0.0).sqrt() - mean_a).powi(2)).sum::<f32>() / ins.len() as f32;
         s += var * a.len() as f32 * 0.5;
     }
-    s
+    Some(s)
 }
 
 /// Candidate source offsets (output pixels) for a spot of radius `r` at `target`, best first
 /// (candidates reaching outside the image are left out).
 pub fn ranked_sources(img: &Rgb32f, target: (f32, f32), r: f32) -> Vec<(f32, f32)> {
-    let scores: Vec<f32> = candidates(r).iter().map(|d| score(img, target, (target.0 + d.0, target.1 + d.1), r)).collect();
+    let ring = sample_ring(img, target, score_radii(r)[0]);
+    // a target ring cut by the image's edge ranks no candidate: saved spots without a source render
+    // from this, so it stays as it is (new spots: [`SourceProxy::pick_inside`])
+    let whole = ring.iter().all(Option::is_some);
+    let scores: Vec<f32> = candidates(r)
+        .iter()
+        .map(|d| if whole { score_with(img, &ring, (target.0 + d.0, target.1 + d.1), r).unwrap_or(f32::MAX) } else { f32::MAX })
+        .collect();
     rank(&candidates(r), &scores)
 }
 
@@ -156,7 +172,10 @@ pub fn auto_source(img: &Rgb32f, target: (f32, f32), r: f32) -> (f32, f32) {
 
 /// A source offset (normalized, as [`Spot::source_offset`]) for `spot` on `src` developed with
 /// `s`: the best match, or with `avoid` (the current offset) the best one at least a spot radius
-/// away from it ("refresh source"). `None` when no candidate fits in the image.
+/// away from it ("refresh source"). Unlike what renders a spot that has no source ([`SourceProxy::pick`],
+/// which must keep such saved spots as they look), the whole spot or stroke and the target's surroundings
+/// that fit in the image count, so a spot at an edge gets a source that reads inside the image.
+/// `None` when no candidate fits in the image (with `avoid`; otherwise the one reading least beyond it).
 pub fn pick_source(
     src: &Rgb32f,
     info: &crate::SourceInfo,
@@ -164,7 +183,7 @@ pub fn pick_source(
     spot: &Spot,
     avoid: Option<Point>,
 ) -> Option<Point> {
-    SourceProxy::new(src, info, s)?.pick(spot, avoid)
+    SourceProxy::new(src, info, s)?.pick_inside(spot, avoid)
 }
 
 /// The small render of a photo that sources are picked on, made once for all of its spots.
@@ -172,6 +191,32 @@ pub(crate) struct SourceProxy {
     img: Rgb32f,
     frame: Frame,
 }
+
+/// What both pickers share for one spot: where it is on the render and what a source must keep away from.
+struct PickSetup {
+    to_norm: lightcraft_geom::Affine,
+    /// The spot's first point on the render.
+    t: Point,
+    r: f32,
+    /// The offset to keep a radius away from, on the render.
+    avoid: Option<(f32, f32)>,
+}
+
+impl PickSetup {
+    fn far(&self, d: &(f32, f32)) -> bool {
+        self.avoid.is_none_or(|a| ((d.0 - a.0).powi(2) + (d.1 - a.1).powi(2)).sqrt() > self.r)
+    }
+
+    /// `d` (render pixels) as a normalized offset.
+    fn offset(&self, d: (f32, f32)) -> Point {
+        let (n0, n1) = (self.to_norm.apply(self.t), self.to_norm.apply(Point::new(self.t.x + d.0 as f64, self.t.y + d.1 as f64)));
+        Point::new(n1.x - n0.x, n1.y - n0.y)
+    }
+}
+
+/// How far (render pixels) a box may stick out of the image and still count as inside it: an edge box
+/// is flush with the edge, and the candidates' directions are not exact.
+const FIT_TOLERANCE: f32 = 1e-3;
 
 impl SourceProxy {
     /// `None` when there is nothing to render.
@@ -187,8 +232,7 @@ impl SourceProxy {
         Some(SourceProxy { img, frame })
     }
 
-    /// [`pick_source`] on this render.
-    pub(crate) fn pick(&self, spot: &Spot, avoid: Option<Point>) -> Option<Point> {
+    fn setup(&self, spot: &Spot, avoid: Option<Point>) -> Option<PickSetup> {
         let (img, frame) = (&self.img, &self.frame);
         let (w, h) = (img.width, img.height);
         let (to_out, to_norm) = (frame.norm_to_out(w, h), frame.out_to_norm(w, h));
@@ -198,10 +242,65 @@ impl SourceProxy {
             let (a, b) = (to_out.apply(Point::new(0.0, 0.0)), to_out.apply(o));
             ((b.x - a.x) as f32, (b.y - a.y) as f32)
         });
-        let far = |d: &(f32, f32)| avoid.is_none_or(|a| ((d.0 - a.0).powi(2) + (d.1 - a.1).powi(2)).sqrt() > r);
-        let d = ranked_sources(img, (t.x as f32, t.y as f32), r).into_iter().find(far)?;
-        let (n0, n1) = (to_norm.apply(t), to_norm.apply(Point::new(t.x + d.0 as f64, t.y + d.1 as f64)));
-        Some(Point::new(n1.x - n0.x, n1.y - n0.y))
+        Some(PickSetup { to_norm, t, r, avoid })
+    }
+
+    /// The source for a spot that has none when it renders (the render's window must not choose it, see
+    /// `plan`): the best match for the spot's first point whose ring is whole inside the image. It is
+    /// the one that has always rendered such spots, so it stays as it is: saved spots keep their look.
+    pub(crate) fn pick(&self, spot: &Spot, avoid: Option<Point>) -> Option<Point> {
+        let p = self.setup(spot, avoid)?;
+        let d = ranked_sources(&self.img, (p.t.x as f32, p.t.y as f32), p.r).into_iter().find(|d| p.far(d))?;
+        Some(p.offset(d))
+    }
+
+    /// [`pick_source`] on this render: the best match, among the candidates that read inside the image
+    /// for the whole of `spot` (every point of a stroke, a radius around each), that has a score; the
+    /// target's ring may be cut by the edge. When none fits: `None` with `avoid`, else the candidate
+    /// that reads least beyond the image's edge, so a spot too big for the picture still gets a source.
+    pub(crate) fn pick_inside(&self, spot: &Spot, avoid: Option<Point>) -> Option<Point> {
+        let p = self.setup(spot, avoid)?;
+        let img = &self.img;
+        let to_out = self.frame.norm_to_out(img.width, img.height);
+        // the stroke's box on the render, clipped to the image
+        let (mut lo, mut hi) = ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY));
+        for q in &spot.points {
+            let q = to_out.apply(*q);
+            if !(q.x.is_finite() && q.y.is_finite()) {
+                return None;
+            }
+            (lo, hi) = ((lo.0.min(q.x), lo.1.min(q.y)), (hi.0.max(q.x), hi.1.max(q.y)));
+        }
+        let r = p.r as f64;
+        let (w, h) = (img.width as f32, img.height as f32);
+        let bx = [(lo.0 - r).max(0.0) as f32, (lo.1 - r).max(0.0) as f32, ((hi.0 + r) as f32).min(w), ((hi.1 + r) as f32).min(h)];
+        if !(bx[0] < bx[2] && bx[1] < bx[3]) {
+            return None;
+        }
+        // how far the box moved by `d` sticks out on each side, summed
+        let overhang = |d: &(f32, f32)| {
+            let (l, t, rt, b) = (-(bx[0] + d.0), -(bx[1] + d.1), bx[2] + d.0 - w, bx[3] + d.1 - h);
+            ([l, t, rt, b], l.max(0.0) + t.max(0.0) + rt.max(0.0) + b.max(0.0))
+        };
+        let ring = sample_ring(img, (p.t.x as f32, p.t.y as f32), score_radii(p.r)[0]);
+        // (score, overhang, offset) of the best candidate that fits, and of the one that sticks out least
+        let (mut best, mut least): (Option<(f32, (f32, f32))>, Option<(f32, f32, (f32, f32))>) = (None, None);
+        for d in candidates(p.r) {
+            let score = score_with(img, &ring, (p.t.x as f32 + d.0, p.t.y as f32 + d.1), p.r);
+            let (sides, over) = overhang(&d);
+            if p.avoid.is_none() {
+                let key = (over, score.unwrap_or(f32::MAX));
+                if least.is_none_or(|(o, s, _)| key.0.total_cmp(&o).then(key.1.total_cmp(&s)).is_lt()) {
+                    least = Some((key.0, key.1, d));
+                }
+            }
+            let Some(score) = score else { continue };
+            if sides.iter().all(|o| *o <= FIT_TOLERANCE) && p.far(&d) && best.is_none_or(|(s, _)| score.total_cmp(&s).is_lt()) {
+                best = Some((score, d));
+            }
+        }
+        let d = best.map(|(_, d)| d).or(least.map(|(_, _, d)| d))?;
+        Some(p.offset(d))
     }
 }
 
@@ -1066,6 +1165,58 @@ mod tests {
         let mut second = base.clone();
         apply(&mut second, &[spot2.clone(), spot1.clone()], &frame, ppl, HealMethod::Pinned);
         assert_eq!(first.data, second.data, "auto source read spot 1's output when spot 1 ran first");
+    }
+
+    /// A photo with texture everywhere, so no two sources score alike.
+    fn textured(w: usize, h: usize) -> Rgb32f {
+        Rgb32f::from_fn(w, h, |x, y| {
+            let n = (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663)) % 1000;
+            [0.2 + n as f32 / 2500.0, 0.3 + (x % 17) as f32 / 60.0, 0.4 + (y % 13) as f32 / 50.0]
+        })
+    }
+
+    /// The spot's box (a radius around every point, clipped to the photo) moved by `o`, all in
+    /// normalized coordinates of a `w × h` photo, lies inside the photo.
+    fn box_fits(spot: &Spot, o: Point, w: usize, h: usize) -> bool {
+        let long = w.max(h) as f64;
+        let (rx, ry) = (spot.size * long / w as f64, spot.size * long / h as f64);
+        let lo = |f: fn(&Point) -> f64, r: f64| (spot.points.iter().map(f).fold(f64::INFINITY, f64::min) - r).max(0.0);
+        let hi = |f: fn(&Point) -> f64, r: f64| (spot.points.iter().map(f).fold(f64::NEG_INFINITY, f64::max) + r).min(1.0);
+        let (x0, x1, y0, y1) = (lo(|p| p.x, rx) + o.x, hi(|p| p.x, rx) + o.x, lo(|p| p.y, ry) + o.y, hi(|p| p.y, ry) + o.y);
+        let eps = 1e-5;
+        x0 >= -eps && y0 >= -eps && x1 <= 1.0 + eps && y1 <= 1.0 + eps
+    }
+
+    #[test]
+    fn a_spot_or_stroke_at_an_edge_gets_a_source_that_reads_inside_the_photo() {
+        let (w, h) = (480, 320);
+        let img = textured(w, h);
+        let mut spots: Vec<Spot> = [0.0, 0.004, 0.5, 0.996, 1.0]
+            .iter()
+            .flat_map(|&x| [0.0, 0.004, 0.5, 0.996, 1.0].map(|y| spot_at(x, y, 0.03, None)))
+            .filter(|s| s.points[0].x != 0.5 || s.points[0].y != 0.5)
+            .collect();
+        // a stroke from the interior running off the right edge: all of it has to fit
+        spots.push(Spot { points: vec![Point::new(0.4, 0.5), Point::new(0.7, 0.5), Point::new(1.05, 0.5)], size: 0.03, ..Default::default() });
+        for flip_h in [false, true] {
+            let mut s = DevelopSettings::default();
+            s.crop.flip_h = flip_h;
+            for spot in &spots {
+                let o = pick_source(&img, &crate::SourceInfo::default(), &s, spot, None);
+                let o = o.unwrap_or_else(|| panic!("no source for {:?} (flip {flip_h})", spot.points));
+                assert!(box_fits(spot, o, w, h), "{:?} reads outside the photo from {o:?} (flip {flip_h})", spot.points);
+            }
+        }
+    }
+
+    #[test]
+    fn an_interior_spot_keeps_the_source_it_always_had() {
+        let img = textured(480, 320);
+        let (s, info) = (DevelopSettings::default(), crate::SourceInfo::default());
+        let spot = spot_at(0.5, 0.5, 0.03, None);
+        let legacy = SourceProxy::new(&img, &info, &s).and_then(|p| p.pick(&spot, None));
+        assert!(legacy.is_some());
+        assert_eq!(pick_source(&img, &info, &s, &spot, None), legacy);
     }
 
     fn with_spots(spots: Vec<Spot>) -> DevelopSettings {

@@ -73,6 +73,19 @@ fn spots_select_move_edit_refresh_and_delete() {
     assert_eq!(s.active_spot, None);
 }
 
+/// A spot on the photo's right edge gets a source (its surroundings are cut by the edge), and
+/// refreshing it finds another.
+#[test]
+fn a_clone_spot_on_the_edge_gets_a_source_and_refreshes() {
+    let mut s = Session::with_demo();
+    s.execute("spot.add", &json!({"mode": "clone", "points": [[1.0, 0.5]], "size": 0.02})).unwrap();
+    let first = spots(&s)[0].source_offset.expect("a source was found at the edge");
+    assert!(first.x < 0.0, "the source lies inside the photo, to the left: {first:?}");
+    s.execute("spot.refreshSource", &json!({})).unwrap();
+    let next = spots(&s)[0].source_offset.unwrap();
+    assert!((next.x - first.x).hypot(next.y - first.y) > 0.01, "{first:?} {next:?}");
+}
+
 #[test]
 fn a_content_aware_spot_has_no_source() {
     let mut s = Session::with_demo();
