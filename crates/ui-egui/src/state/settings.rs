@@ -261,7 +261,7 @@ impl Default for AppSettings {
             memory_mb: 0,
             hot_pixel_limit: HOT_PIXEL_LIMIT_DEFAULT,
             info_selected_photos: true,
-            film_names: false,
+            film_names: true,
             film_badges: true,
             grid_badges: GridBadges::Auto,
             loupe_messages: true,
