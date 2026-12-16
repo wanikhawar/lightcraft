@@ -506,11 +506,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     Some(g) => GroupBy::parse(g).ok_or_else(|| bad("library.groups", "by must be auto|none|day|month|year"))?,
                     None => s.sort.group,
                 };
-                let Some(key) = s.source.group_key(s.sort.key) else {
-                    return Ok(serde_json::json!([]));
-                };
                 let vis = s.visible_cloned();
-                Ok(serde_json::to_value(s.catalog.date_runs(&vis, key, by)).unwrap_or_default())
+                Ok(serde_json::to_value(s.catalog.date_runs(&vis, s.sort.key, by)).unwrap_or_default())
             }
         ),
         // ---- selection
