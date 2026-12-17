@@ -360,6 +360,50 @@ fn a_cache_that_cannot_be_loaded_reports_its_save_error_until_the_model_changes(
 }
 
 #[test]
+fn a_cache_that_failed_to_load_is_loaded_again_by_a_paused_pump_with_nothing_to_save() {
+    let d = temp("retryidle");
+    let (lib, models) = (d.join("lib"), d.join("models"));
+    let mut s = Session::new().with_fs();
+    s.face_models_dir = Some(models);
+    keep_on_cpu(&mut s);
+    s.open_library(&lib, true).unwrap();
+    let (a, _) = two_photos(&s);
+    set_regions(&mut s, a, vec![region(0.1, Some("Ann")), region(0.5, None)]);
+    let model = d.join("tiny64.onnx");
+    std::fs::write(&model, lightcraft_faces::synthetic::tiny_embedder_model(64)).unwrap();
+    let r = s.execute("faces.models.install", &json!({"path": model.to_string_lossy(), "acknowledged": true})).unwrap();
+    let id = r["installed"]["id"].as_str().unwrap().to_string();
+    s.execute("faces.models.select", &json!({"id": id})).unwrap();
+    // a real cache file with the faces in it
+    let r = s.execute("faces.index", &json!({"budgetMs": 60_000})).unwrap();
+    let indexed = r["indexedFaces"].clone();
+    assert!(indexed.as_u64().is_some_and(|n| n > 0), "{r}");
+    let cache = lib.join(format!("face-embeddings-{id}.bin"));
+    let bytes = std::fs::read(&cache).unwrap();
+    // the file is moved aside and a directory put in its place, and the session loads the index again
+    let aside = lib.join("aside.bin");
+    std::fs::rename(&cache, &aside).unwrap();
+    std::fs::create_dir_all(&cache).unwrap();
+    s.faces.library_changed();
+    let r = s.execute("faces.pump", &json!({"pace": "pause"})).unwrap();
+    assert!(r["saveError"].as_str().is_some_and(|e| e.contains("refusing to overwrite")), "{r}");
+    assert_eq!(r["indexedFaces"], json!(0), "{r}");
+    // the file is back, but the retry time has not come: the error stays
+    std::fs::remove_dir_all(&cache).unwrap();
+    std::fs::rename(&aside, &cache).unwrap();
+    let r = s.execute("faces.pump", &json!({"pace": "pause"})).unwrap();
+    assert!(r["saveError"].as_str().is_some_and(|e| e.contains("refusing to overwrite")), "{r}");
+    // once it is due, a pump with nothing to save loads it, and embeds nothing again
+    s.faces.index.make_retry_due();
+    let r = s.execute("faces.pump", &json!({"pace": "pause"})).unwrap();
+    assert_eq!(r["saveError"], json!(null), "{r}");
+    assert_eq!(r["indexedFaces"], indexed, "{r}");
+    assert_eq!(r["embedded"], json!(0), "{r}");
+    assert_eq!(std::fs::read(&cache).unwrap(), bytes);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn without_a_chosen_model_recognition_says_so() {
     let d = temp("nomodel");
     let mut s = Session::with_demo();

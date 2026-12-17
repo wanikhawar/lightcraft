@@ -826,9 +826,9 @@ pub fn pump_background(app: &mut LightcraftApp, ctx: &egui::Context, now: f64) {
     app.caches.faces_active = v["active"] == true;
     app.caches.faces_indexed = v["indexedFaces"].as_u64().unwrap_or(0);
     app.caches.faces_pending = v["pendingPhotos"].as_u64().unwrap_or(0);
-    let save_error = v["saveError"].as_str().map(str::to_string);
+    let save_error = v["saveError"].as_str().map(|m| (app.session.library_generation(), m.to_string()));
     if save_error != app.caches.faces_save_error {
-        if let Some(msg) = &save_error {
+        if let Some((_, msg)) = &save_error {
             app.toast(ctx, crate::i18n::tr_format!("Could not save face embeddings: {}", msg));
         }
         app.caches.faces_save_error = save_error;

@@ -311,6 +311,12 @@ impl Index {
         }
     }
 
+    /// Make the next [`Index::retry_load`] due now, instead of when the retry time comes.
+    #[cfg(test)]
+    pub fn make_retry_due(&mut self) {
+        self.retry_load_at = Some(web_time::Instant::now());
+    }
+
     /// After a failed load, once its retry time has come: load the cache again, keeping this session's faces on top of
     /// what it holds. Still failed when the cache cannot be loaded yet.
     fn retry_load(&mut self, path: &Path) {
@@ -1006,6 +1012,21 @@ impl FacesState {
     /// any save is attempted); `None` when there is no problem.
     pub fn save_error(&self) -> Option<String> {
         self.last_save_error.clone().or_else(|| self.index.load_failed.then(|| LOAD_FAILED_MESSAGE.to_string()))
+    }
+
+    /// Try a failed cache load again (once its retry time has come), so a cache that became readable is picked up even
+    /// when nothing is waiting to be saved. The queue was made while the index looked empty, so a load that worked drops it.
+    pub fn retry_failed_load(&mut self) {
+        if !self.index.load_failed {
+            return;
+        }
+        let Some(path) = self.index.path.clone() else { return };
+        self.index.retry_load(&path);
+        if !self.index.load_failed {
+            self.last_save_error = None;
+            self.queue.clear();
+            self.queue_stamp = None;
+        }
     }
 
     /// Another library is being opened: what was learned about the old one is saved when it can be (faces whose save

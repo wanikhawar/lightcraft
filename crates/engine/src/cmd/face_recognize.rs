@@ -500,6 +500,7 @@ mod imp {
         const C: &str = "faces.index";
         let embedder = current(s, C)?;
         collect(s);
+        s.faces.retry_failed_load();
         let budget = Duration::from_millis(p.get("budgetMs").and_then(Value::as_u64).unwrap_or(200).min(600_000));
         let first: Vec<PhotoId> = super::super::photo_ids(p, C)?.unwrap_or_default();
         let todo = pending(s, &first, false);
@@ -685,6 +686,7 @@ mod imp {
         };
         s.faces.retry_at = None;
         let (embedded, _) = collect(s);
+        s.faces.retry_failed_load();
         if (s.faces.index.has_unsaved() || s.faces.scanned.has_unsaved()) && s.faces.saved_at.is_none_or(|t| t.elapsed() >= SAVE_EVERY) {
             match s.faces.index.save() {
                 Ok(()) => s.faces.last_save_error = None,

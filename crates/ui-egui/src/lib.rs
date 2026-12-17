@@ -721,7 +721,9 @@ pub struct Caches {
     pub faces_active: bool,
     pub faces_indexed: u64,
     pub faces_pending: u64,
-    pub faces_save_error: Option<String>,
+    /// The face-embeddings save error last toasted, with the library ([`lightcraft_engine::Session::library_generation`])
+    /// it came from: the same text is toasted again for another library, not again within one.
+    pub faces_save_error: Option<(u64, String)>,
     pub faces_next_pump: f64,
     /// When to ask the focus-point reader again (`focus_scan::pump`).
     pub focus_next_pump: f64,
