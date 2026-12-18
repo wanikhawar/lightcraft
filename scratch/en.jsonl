@@ -1,0 +1,6 @@
+{"method": "engine.execute", "params": {"command": "view.theme", "params": {"theme": "charcoal"}}}
+{"method": "ui.set", "params": {"view": "detail", "right": "masking", "rightWidth": 300, "language": "en"}}
+{"method": "engine.execute", "params": {"command": "mask.add", "params": {"kind": "radial"}}}
+{"method": "engine.execute", "params": {"command": "mask.addComponent", "params": {"op": "add", "kind": "colorRange"}}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/en.png"}}
