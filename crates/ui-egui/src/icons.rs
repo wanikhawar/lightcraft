@@ -632,8 +632,7 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, color: Color32, turn: Option<
         MaskSubtract => {
             // The left disc less the right one: a strip of triangles between the left circle's outer arc and the right
             // circle's arc inside it, so no face colour has to be painted over the bite. A mesh has no smoothed edge,
-            // so both arcs are then drawn as outlines over its edges, which also makes the two circles the same size
-            // as Intersect's.
+            // so both circles are then outlined whole over its edges, as in Intersect, which keeps them the same size.
             let theta = ((PAIR_R_X - PAIR_L) / 2.0 / PAIR_R).acos();
             let n = 32;
             let at = |cx: f32, from: f32, span: f32, i: usize| {
@@ -651,9 +650,7 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, color: Color32, turn: Option<
                 mesh.add_triangle(q + 1, q + 2, q + 3);
             }
             pen.p.add(Shape::mesh(mesh));
-            // a few degrees past the corners, into the right circle's outline, so the two outlines join without a step
-            let deg = theta.to_degrees() - 4.0;
-            pen.arc(PAIR_L, 10.0, PAIR_R, deg, 360.0 - deg);
+            pen.circle(PAIR_L, 10.0, PAIR_R);
             pen.circle(PAIR_R_X, 10.0, PAIR_R);
         }
         MaskIntersect => {
