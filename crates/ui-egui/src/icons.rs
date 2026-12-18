@@ -651,7 +651,8 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, color: Color32, turn: Option<
                 mesh.add_triangle(q + 1, q + 2, q + 3);
             }
             pen.p.add(Shape::mesh(mesh));
-            let deg = theta.to_degrees();
+            // a few degrees past the corners, into the right circle's outline, so the two outlines join without a step
+            let deg = theta.to_degrees() - 4.0;
             pen.arc(PAIR_L, 10.0, PAIR_R, deg, 360.0 - deg);
             pen.circle(PAIR_R_X, 10.0, PAIR_R);
         }
