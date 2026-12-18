@@ -1,0 +1,7 @@
+{"method": "engine.execute", "params": {"command": "view.theme", "params": {"theme": "charcoal"}}}
+{"method": "ui.set", "params": {"view": "detail", "rightWidth": 300}}
+{"method": "engine.execute", "params": {"command": "panel.crop", "params": {}}}
+{"method": "engine.execute", "params": {"command": "crop.aspect", "params": {"aspect": "original"}}}
+{"method": "engine.execute", "params": {"command": "crop.straighten", "params": {"angle": 1.4}}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/open.png"}}
