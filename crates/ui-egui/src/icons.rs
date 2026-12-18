@@ -630,20 +630,20 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, color: Color32, turn: Option<
             pen.dot(PAIR_R_X, 10.0, PAIR_R + 0.75);
         }
         MaskSubtract => {
-            // The left disc less the right one, as a strip of triangles between the left circle's outer arc and the
-            // right circle's arc inside it: no face colour has to be painted over the bite.
-            let (outer, d) = (PAIR_R + 0.75, PAIR_R_X - PAIR_L);
-            let a = (d * d + outer * outer - PAIR_R * PAIR_R) / (2.0 * d);
-            let (left, right) = ((a / outer).acos(), ((d - a) / PAIR_R).acos());
-            let n = 16;
-            let at = |cx: f32, r: f32, from: f32, span: f32, i: usize| {
+            // The left disc less the right one: a strip of triangles between the left circle's outer arc and the right
+            // circle's arc inside it, so no face colour has to be painted over the bite. A mesh has no smoothed edge,
+            // so both arcs are then drawn as outlines over its edges, which also makes the two circles the same size
+            // as Intersect's.
+            let theta = ((PAIR_R_X - PAIR_L) / 2.0 / PAIR_R).acos();
+            let n = 32;
+            let at = |cx: f32, from: f32, span: f32, i: usize| {
                 let t = from + span * i as f32 / n as f32;
-                pen.pt(cx + r * t.cos(), 10.0 + r * t.sin())
+                pen.pt(cx + PAIR_R * t.cos(), 10.0 + PAIR_R * t.sin())
             };
             let mut mesh = egui::epaint::Mesh::default();
             for i in 0..=n {
-                mesh.colored_vertex(at(PAIR_L, outer, left, std::f32::consts::TAU - 2.0 * left, i), color);
-                mesh.colored_vertex(at(PAIR_R_X, PAIR_R, std::f32::consts::PI - right, 2.0 * right, i), color);
+                mesh.colored_vertex(at(PAIR_L, theta, std::f32::consts::TAU - 2.0 * theta, i), color);
+                mesh.colored_vertex(at(PAIR_R_X, std::f32::consts::PI - theta, 2.0 * theta, i), color);
             }
             for i in 0..n as u32 {
                 let q = 2 * i;
@@ -651,6 +651,8 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, color: Color32, turn: Option<
                 mesh.add_triangle(q + 1, q + 2, q + 3);
             }
             pen.p.add(Shape::mesh(mesh));
+            let deg = theta.to_degrees();
+            pen.arc(PAIR_L, 10.0, PAIR_R, deg, 360.0 - deg);
             pen.circle(PAIR_R_X, 10.0, PAIR_R);
         }
         MaskIntersect => {
