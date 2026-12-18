@@ -168,6 +168,22 @@ impl Pen<'_> {
     fn rect_fill(&self, x0: f32, y0: f32, x1: f32, y1: f32, round: f32) {
         self.p.rect_filled(Rect::from_min_max(self.pt(x0, y0), self.pt(x1, y1)), round * self.k, self.s.color);
     }
+    /// Points around a circle, for the mask icons, which draw every circle from the same points so that filled and
+    /// outlined circles come out the same size.
+    fn round(&self, cx: f32, cy: f32, r: f32) -> Vec<Pos2> {
+        (0..48)
+            .map(|i| {
+                let a = i as f32 * std::f32::consts::TAU / 48.0;
+                self.pt(cx + r * a.cos(), cy + r * a.sin())
+            })
+            .collect()
+    }
+    fn ring(&self, cx: f32, cy: f32, r: f32) {
+        self.p.add(Shape::closed_line(self.round(cx, cy, r), self.s));
+    }
+    fn disc(&self, cx: f32, cy: f32, r: f32) {
+        self.p.add(Shape::convex_polygon(self.round(cx, cy, r), self.s.color, Stroke::NONE));
+    }
     fn arc(&self, cx: f32, cy: f32, r: f32, a0: f32, a1: f32) {
         let n = 24;
         let v: Vec<(f32, f32)> = (0..=n)
@@ -608,7 +624,7 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, color: Color32, turn: Option<
         }
         Invert => {
             // as tall as the two-circle mask icons beside it
-            pen.circle(10.0, 10.0, PAIR_R);
+            pen.ring(10.0, 10.0, PAIR_R);
             pen.p.add(Shape::convex_polygon(
                 (0..=16)
                     .map(|i| {
@@ -626,13 +642,13 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, color: Color32, turn: Option<
         // disc. Filled parts reach the outer edge of the outlines (radius plus half the stroke), so a filled
         // circle looks as big as an outlined one.
         MaskAdd => {
-            pen.dot(PAIR_L, 10.0, PAIR_R + 0.75);
-            pen.dot(PAIR_R_X, 10.0, PAIR_R + 0.75);
+            pen.disc(PAIR_L, 10.0, PAIR_R + 0.75);
+            pen.disc(PAIR_R_X, 10.0, PAIR_R + 0.75);
         }
         MaskSubtract => {
             // The left disc less the right one: a strip of triangles between the left circle's outer arc and the right
             // circle's arc inside it, so no face colour has to be painted over the bite. A mesh has no smoothed edge,
-            // so both circles are then outlined whole over its edges, as in Intersect, which keeps them the same size.
+            // so outlines are drawn over its edges.
             let theta = ((PAIR_R_X - PAIR_L) / 2.0 / PAIR_R).acos();
             let n = 32;
             let at = |cx: f32, from: f32, span: f32, i: usize| {
@@ -650,8 +666,10 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, color: Color32, turn: Option<
                 mesh.add_triangle(q + 1, q + 2, q + 3);
             }
             pen.p.add(Shape::mesh(mesh));
-            pen.circle(PAIR_L, 10.0, PAIR_R);
-            pen.circle(PAIR_R_X, 10.0, PAIR_R);
+            // the left circle's outline only outside the right one, so the empty circle has nothing drawn inside it
+            let deg = theta.to_degrees();
+            pen.arc(PAIR_L, 10.0, PAIR_R, deg, 360.0 - deg);
+            pen.ring(PAIR_R_X, 10.0, PAIR_R);
         }
         MaskIntersect => {
             // The lens is convex: the left circle's arc inside the right one, then the right circle's inside the left.
@@ -668,8 +686,8 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, color: Color32, turn: Option<
             let mut lens = arc(-theta, PAIR_L);
             lens.extend(arc(std::f32::consts::PI - theta, PAIR_R_X));
             pen.p.add(Shape::convex_polygon(lens, color, Stroke::NONE));
-            pen.circle(PAIR_L, 10.0, PAIR_R);
-            pen.circle(PAIR_R_X, 10.0, PAIR_R);
+            pen.ring(PAIR_L, 10.0, PAIR_R);
+            pen.ring(PAIR_R_X, 10.0, PAIR_R);
         }
         Video => {
             pen.rect(2.5, 5.0, 13.0, 15.0, 1.5);
