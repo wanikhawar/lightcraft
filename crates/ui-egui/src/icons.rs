@@ -607,13 +607,14 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, color: Color32, turn: Option<
             pen.fill(&[(12.0, 5.0), (12.0, 15.0), (17.0, 15.0)], color);
         }
         Invert => {
-            pen.circle(10.0, 10.0, 7.0);
+            // as tall as the two-circle mask icons beside it
+            pen.circle(10.0, 10.0, PAIR_R);
             pen.p.add(Shape::convex_polygon(
                 (0..=16)
                     .map(|i| {
                         pen.pt(
-                            10.0 + 7.0 * ((90.0 + i as f32 * 180.0 / 16.0f32).to_radians()).cos(),
-                            10.0 + 7.0 * ((90.0 + i as f32 * 180.0 / 16.0f32).to_radians()).sin(),
+                            10.0 + PAIR_R * ((90.0 + i as f32 * 180.0 / 16.0f32).to_radians()).cos(),
+                            10.0 + PAIR_R * ((90.0 + i as f32 * 180.0 / 16.0f32).to_radians()).sin(),
                         )
                     })
                     .collect(),
