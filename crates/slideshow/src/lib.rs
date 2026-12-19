@@ -24,3 +24,5 @@ mod settings;
 pub use compose::{Layout, Rect, compose, compose_with, layout, photo_size};
 pub use motion::{Motion, View, ZOOM_HIGH, ZOOM_LOW};
 pub use settings::{Aspect, MARGIN_MAX, MAX_SIDE, SHADOW_OFFSET_MAX, SHADOW_RADIUS_MAX, STROKE_MAX, SlideSettings, hex, parse_color};
+
+// CI probe: --affected test, not for merge.
