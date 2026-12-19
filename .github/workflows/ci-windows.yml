@@ -70,6 +70,8 @@ jobs:
         crates/engine/Cargo.toml
         crates/ui-egui/Cargo.toml
         xtask/src/ci.rs
+        xtask/src/ci_affected.rs
+        xtask/src/ci_quick.rs
         xtask/src/ci_report.rs
         xtask/src/shard.rs
         xtask/src/test.rs
