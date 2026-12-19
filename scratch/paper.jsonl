@@ -1,0 +1,12 @@
+{"method": "engine.execute", "params": {"command": "view.theme", "params": {"theme": "paper"}}}
+{"method": "ui.set", "params": {"language": "en"}}
+{"method": "engine.execute", "params": {"command": "map.tileSource", "params": {"offline": true}}}
+{"method": "engine.execute", "params": {"command": "view.map", "params": {}}}
+{"method": "engine.execute", "params": {"command": "map.folder.add", "params": {"name": "Trips"}}}
+{"method": "engine.execute", "params": {"command": "map.location.add", "params": {"name": "Home", "lat": 47.37, "lon": 8.54, "radius": 500}}}
+{"method": "engine.execute", "params": {"command": "map.location.add", "params": {"name": "Harbour walk", "lat": 43.30, "lon": 5.37, "radius": 800}}}
+{"method": "engine.execute", "params": {"command": "map.showLocations", "params": {"on": true}}}
+{"method": "engine.execute", "params": {"command": "map.legend", "params": {}}}
+{"method": "engine.execute", "params": {"command": "map.fit", "params": {}}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/paper.png"}}
