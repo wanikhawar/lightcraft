@@ -39,7 +39,7 @@ fn display_renders_match_readback_renders() {
         lightcraft_testkit::skip!(Gpu, "no GPU adapter");
         return;
     };
-    if info.device_type == wgpu::DeviceType::Cpu {
+    eprintln!("adapter {:?}", info); if false {
         lightcraft_testkit::skip!(Gpu, "software adapter");
         return;
     }
@@ -52,6 +52,31 @@ fn display_renders_match_readback_renders() {
     s.effects.clarity = 20.0;
     s.detail.nr_luminance = 20.0;
     s.grain.amount = 20.0;
+    use std::sync::atomic::Ordering::Relaxed;
+    use lightcraft_gpu::{BASELINE, NS, WAITS};
+    assert!(std::env::var_os("LIGHTCRAFT_PROFILE").is_none());
+    let src = Arc::new(lightcraft_scenes::demo_library()[0].render(640, 427));
+    let req = RenderRequest { quality: Quality::Draft, ..RenderRequest::fit(640, 427) };
+    let stages = StageCache::default();
+    for round in 0..24 {
+        let mut reference = None;
+        for before in [round % 2 == 0, round % 2 != 0] {
+            BASELINE.store(before, Relaxed);
+            s.light.exposure = if round % 2 == 0 { 0.4 } else { 0.6 };
+            WAITS.store(0, Relaxed);
+            NS.store(0, Relaxed);
+            let start = std::time::Instant::now();
+            let Some(Output::Display { histogram, .. }) = lightcraft_gpu::render_display(&src, &raw, &s, &req, Some(&stages)) else { panic!("no texture") };
+            let us = start.elapsed().as_micros();
+            let count = WAITS.load(Relaxed);
+            if let Some(other) = reference { assert_eq!(histogram, other); } else { reference = Some(histogram); }
+            if round >= 4 {
+                eprintln!("SAMPLE before={before} elapsed_us={us} wait_us={} reads={count}",NS.load(Relaxed)/1000);
+            }
+        }
+    }
+    BASELINE.store(false, Relaxed);
+    s.light.exposure = 0.5;
     // Row padding, draft and full quality, and histogram subsampling over one megapixel.
     for (w, h, quality) in [(640, 427, Quality::Full), (1000, 667, Quality::Draft), (1280, 801, Quality::Full)] {
         let src = Arc::new(lightcraft_scenes::demo_library()[0].render(w, h));

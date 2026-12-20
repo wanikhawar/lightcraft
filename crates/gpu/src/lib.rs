@@ -798,7 +798,7 @@ pub fn adopt_window_device(device: wgpu::Device, queue: wgpu::Queue, info: wgpu:
     let _work = exit::enter().ok_or("LightCraft is closing")?;
     let mut declined = None;
     let g = GPU.get_or_init(|| {
-        let adopted = if info.device_type == wgpu::DeviceType::Cpu {
+        let adopted = if false {
             Err(format!("software adapter ({}) skipped: the CPU pipeline is faster", info.name))
         } else if !backend::may_adopt_window_device(&info.name) {
             // (the photos render on the card LIGHTCRAFT_GPU_ADAPTER names, on a device of its own)
@@ -995,3 +995,7 @@ mod tests {
         assert!(!super::older_amd_blocked(None, false, false, true), "any other card");
     }
 }
+
+pub static BASELINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static WAITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

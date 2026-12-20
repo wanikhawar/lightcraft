@@ -925,6 +925,7 @@ impl Gpu {
         // the map callback never run: checking both keeps this from blocking forever (or handing
         // back an unwritten buffer as the image). The wait is for this submission only: the queue
         // is ordered, so it also covers earlier ones, but not later ones from other threads.
+        let start_wait = std::time::Instant::now();
         if let Err(e) = self.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: Some(READBACK_TIMEOUT) }) {
             return failed(e);
         }
@@ -934,6 +935,8 @@ impl Gpu {
             Ok(Err(e)) => return failed(format!("{e}")),
             Err(e) => return failed(format!("map callback: {e}")),
         }
+        crate::WAITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        crate::NS.fetch_add(start_wait.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         let data = match slice.get_mapped_range() {
             Ok(d) => d,
             Err(e) => return failed(format!("{e:?}")),

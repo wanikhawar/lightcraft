@@ -1,0 +1,19 @@
+name: Preview summary measurement
+on:
+  push:
+    branches: ["timing/summary-6335-*"]
+permissions:
+  contents: read
+jobs:
+  measure:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      tools: ""
+      packages: pkg-config mesa-vulkan-drivers
+      command: |
+        set -euo pipefail
+        export LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1 LIGHTCRAFT_GPU=1 LIGHTCRAFT_GPU_BACKEND=vulkan
+        unset LIGHTCRAFT_PROFILE
+        cargo test --locked -p lightcraft-gpu --test display -- --nocapture |& tee /tmp/display.log
+        grep -q 'SAMPLE before=false' /tmp/display.log
+        cargo test --locked -p lightcraft-gpu --lib unwritten -- --nocapture --test-threads=1

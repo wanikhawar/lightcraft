@@ -1007,7 +1007,7 @@ pub fn render(
         return rendered.map(Output::Image).map(verified);
     }
     if display && can_display(gpu, &plan, req) {
-        return to_texture(&mut cx, &out, w, h).map(|(frame, histogram)| Output::Display { frame, histogram }).map(verified);
+        return (if crate::BASELINE.load(std::sync::atomic::Ordering::Relaxed) { before_texture(&mut cx, &out, w, h) } else { to_texture(&mut cx, &out, w, h) }).map(|(frame, histogram)| Output::Display { frame, histogram }).map(verified);
     }
     // the alpha a mask overlay shows: copied out before the readback below submits
     let overlay_mask = req.overlay.mask(s).map(|m| {
@@ -2231,5 +2231,69 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+fn before_texture(cx: &mut Cx<'_>, out: &Buf, w: usize, h: usize) -> Option<(DisplayFrame, Histogram)> {
+    let n = w * h;
+    let unwritten = cx.zeroed(1);
+    cx.run("unwritten", &[n as u32], &[Some(out), None, Some(&unwritten)], groups1(n));
+    let histogram = before_histogram(cx, out, w, (0, 0, w, h));
+    let left = cx.read::<u32>(&unwritten, 1).first().copied().unwrap_or(0);
+    if crate::ctx::failed() {
+        return None;
+    }
+    if left > 0 {
+        fail(FailKind::Incomplete, format!("the GPU returned an incomplete image ({left} of {n} pixels unwritten)"));
+        return None;
+    }
+    if n >= 4096 && [&histogram.r, &histogram.g, &histogram.b].iter().all(|c| c.first() == Some(&histogram.total)) {
+        fail(FailKind::Blank, "the GPU result is entirely black; rendering it on the CPU to be sure".into());
+        return None;
+    }
+    // texture copies take rows of a multiple of 256 bytes: pad them unless they already are
+    let stride = w.next_multiple_of(64);
+    let padded = (stride != w).then(|| {
+        let b = cx.gpu.buffer(stride * h);
+        cx.run("pad_rows", &[w as u32, h as u32, stride as u32], &[Some(out), Some(&b), None], groups2(w, h, [16, 16]));
+        b
+    });
+    let texture = cx.gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("lightcraft view"),
+        size: wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        // (COPY_SRC: a screenshot or a test can read it back)
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    cx.copy_to_texture(padded.as_ref().unwrap_or(out), stride, &texture, w, h);
+    cx.flush();
+    if crate::ctx::failed() {
+        return None;
+    }
+    Some((DisplayFrame { texture, width: w, height: h }, histogram))
+}
+
+fn before_histogram(cx: &mut Cx<'_>, out: &Buf, w: usize, region: (usize, usize, usize, usize)) -> Histogram {
+    let (x0, y0, rw, rh) = region;
+    let step = (((rw * rh) as f64 / 1_000_000.0).sqrt().ceil() as usize).max(1);
+    let (nx, ny) = (rw.div_ceil(step), rh.div_ceil(step));
+    let bins = cx.zeroed(4 * Histogram::BINS + 1);
+    let p = [w, x0, y0, nx, ny, step].map(|v| v as u32);
+    cx.run("histogram", &p, &[Some(out), Some(&bins)], groups2(nx, ny, [16, 16]));
+    let v: Vec<u32> = cx.read(&bins, 4 * Histogram::BINS + 1);
+    let part = |k: usize| v.get(k * Histogram::BINS..(k + 1) * Histogram::BINS).map_or_else(|| vec![0; Histogram::BINS], <[u32]>::to_vec);
+    // (SDR bins: an HDR edit's histogram is made after the render, `media::develop`)
+    Histogram {
+        r: part(0),
+        g: part(1),
+        b: part(2),
+        luma: part(3),
+        total: v.get(4 * Histogram::BINS).copied().unwrap_or(0),
+        hdr: None,
+        hdr_union: None,
     }
 }
