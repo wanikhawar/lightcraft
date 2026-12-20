@@ -420,6 +420,45 @@ fn queued_pastes_capture_each_click_and_commit_in_order_with_separate_undo_steps
 
 #[cfg(feature = "sam")]
 #[test]
+fn queued_paste_skips_unchanged_photo_that_kept_its_profile() {
+    use crate::cmd::lut_profiles::{LookInfo, LutProfile};
+
+    let model = DamagedModel::new();
+    let mut s = Session::with_demo();
+    let target = s.catalog.photos().find(|p| p.meta.camera.contains("Synthetic S1")).unwrap().id;
+    let blocker = s.catalog.photos().find(|p| p.id != target).unwrap().id;
+    completed_paste(&s, &[target]).finish(&mut s).unwrap();
+    let before = s.develop_of(target).unwrap();
+    let foreign = "lut:other-camera";
+    s.lut_profiles.push(LutProfile {
+        id: foreign.into(),
+        name: "Other camera".into(),
+        group: String::new(),
+        file: String::new(),
+        look: Some(LookInfo { camera_model: "Synthetic X2".into(), ..Default::default() }),
+    });
+    s.clipboard = Some(json!({"profile": {"id": foreign}, "masks": before.masks}));
+    s.segmenter.background = true;
+    s.segmenter.dir = Some(model.0.clone());
+    s.segmenter.paste = Some(completed_paste(&s, &[blocker]));
+    let result = s.execute("develop.paste", &json!({"ids": [target.0]})).unwrap();
+    assert_eq!(result["queued"], true);
+    assert_eq!(result["keptOwnProfile"], 1);
+    assert!(s.segment_poll().changed);
+
+    let history = s.catalog.photo(target).unwrap().history.len();
+    let commits = s.commits();
+    complete(s.segmenter.paste_queue.front_mut().unwrap());
+    let polled = s.segment_poll();
+    assert!(polled.messages.is_empty(), "{:?}", polled.messages);
+    assert!(!polled.changed);
+    assert_eq!(s.catalog.photo(target).unwrap().history.len(), history);
+    assert_eq!(s.commits(), commits);
+    assert_eq!(s.develop_of(target).unwrap(), before);
+}
+
+#[cfg(feature = "sam")]
+#[test]
 fn queued_cancellation_does_not_wait_for_or_cancel_the_active_paste() {
     let (mut s, source, first) = copied();
     let rest: Vec<_> = s.catalog.photos().filter(|p| p.id != source && p.id != first).take(2).map(|p| p.id).collect();

@@ -1,5 +1,7 @@
 //! Develop commands. All operate on the active photo unless `ids` are given (sync).
 
+use std::collections::HashSet;
+
 use lightcraft_catalog::{Op, PhotoId, Version};
 use lightcraft_develop::{DevelopSettings, Preset, ProcessVersion, Section, SettingsGroup, Treatment, Upright, WbMode, controls};
 use lightcraft_geom::{CropGeometry, CropHandle, MIN_CROP_FRACTION, Point, Rect, crop_box, crop_fit_angle, drag_crop};
@@ -69,16 +71,18 @@ fn groups_param(p: &Value, c: &str) -> Result<Option<Vec<SettingsGroup>>> {
     }
 }
 
-/// The settings `partial` gives each of `ids` (a paste or a sync), and the photos that could not be measured.
-pub(crate) fn paste_items(
-    s: &mut Session,
-    ids: &[PhotoId],
-    source: Option<&str>,
-    partial: &Value,
-) -> (Vec<(PhotoId, DevelopSettings)>, super::negative::NotMeasured) {
+/// The settings to apply, the photos this carry left with their own profiles, and the measurement failures.
+pub(crate) struct PasteItems {
+    pub(crate) items: Vec<(PhotoId, DevelopSettings)>,
+    pub(crate) kept: HashSet<PhotoId>,
+    pub(crate) failed: super::negative::NotMeasured,
+}
+
+/// The settings `partial` gives each of `ids` in a paste or sync.
+pub(crate) fn paste_items(s: &mut Session, ids: &[PhotoId], source: Option<&str>, partial: &Value) -> PasteItems {
     // (a profile made for another camera than a photo's stays off it: `source` is the profile of the photo the
     // settings come from, when known, [`Session::carried_onto`])
-    let mut kept = std::collections::HashSet::new();
+    let mut kept = HashSet::new();
     let mut items: Vec<(PhotoId, DevelopSettings)> = ids
         .iter()
         .filter_map(|id| {
@@ -91,14 +95,14 @@ pub(crate) fn paste_items(
         })
         .collect();
     let failed = super::negative::measure_unmeasured(s, &mut items, partial);
-    (items, failed)
+    PasteItems { items, kept, failed }
 }
 
 /// The ops that put the settings `partial` names on `ids` (a paste or a sync). A conversion that comes without its
 /// measurement onto a photo with none is measured on that photo's own scan ([`super::negative::measure_unmeasured`]);
 /// the photos that could not be measured are returned with the reason.
 fn paste_ops(s: &mut Session, ids: &[PhotoId], source: Option<&str>, partial: &Value, label: &str) -> (Vec<Op>, super::negative::NotMeasured) {
-    let (items, failed) = paste_items(s, ids, source, partial);
+    let PasteItems { items, kept, failed } = paste_items(s, ids, source, partial);
     let keep = crate::LensBlurKeep::of_partial(partial);
     // (a photo the camera rule leaves as it was, its own profile kept by this carry, gets no History entry)
     let ops = items.into_iter().filter_map(|(id, d)| s.develop_op_carried(id, d, label, keep, kept.contains(&id))).collect();
