@@ -1,0 +1,5 @@
+{"method": "engine.execute", "params": {"command": "view.theme", "params": {"theme": "charcoal"}}}
+{"method": "ui.set", "params": {"language": "de"}}
+{"method": "engine.execute", "params": {"command": "app.settings", "params": {"tab": "slideshow"}}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/settings-slideshow-charcoal-de.png"}}
