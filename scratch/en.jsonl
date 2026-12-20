@@ -1,0 +1,22 @@
+{"method": "engine.execute", "params": {"command": "view.theme", "params": {"theme": "charcoal"}}}
+{"method": "ui.set", "params": {"language": "en"}}
+{"method": "engine.execute", "params": {"command": "map.tileSource", "params": {"offline": true}}}
+{"method": "ui.set", "params": {"view": "grid"}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/en-grid.png"}}
+{"method": "engine.execute", "params": {"command": "view.people", "params": {}}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/en-people.png"}}
+{"method": "ui.set", "params": {"view": "detail", "right": "edit"}}
+{"method": "engine.execute", "params": {"command": "panel.masking", "params": {}}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/en-masking.png"}}
+{"method": "engine.execute", "params": {"command": "panel.negative", "params": {}}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/en-negative.png"}}
+{"method": "engine.execute", "params": {"command": "view.map", "params": {}}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/en-map.png"}}
+{"method": "engine.execute", "params": {"command": "dialog.export", "params": {}}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/en-export.png"}}
