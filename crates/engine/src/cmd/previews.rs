@@ -909,6 +909,12 @@ pub(crate) struct DiscardRetention {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl DiscardRetention {
+    pub(crate) fn refresh(&mut self, catalog: &lightcraft_catalog::Catalog, ids: impl Iterator<Item = lightcraft_catalog::PhotoId>) {
+        for id in ids {
+            self.update(id, catalog.photo(id).map(|p| &**p));
+        }
+    }
+
     /// Never wait for a removable drive on the command or UI thread.
     pub(crate) fn for_edit(lock: &std::sync::Mutex<Self>) -> crate::Result<std::sync::MutexGuard<'_, Self>> {
         match lock.try_lock() {
