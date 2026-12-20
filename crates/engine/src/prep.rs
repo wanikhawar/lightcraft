@@ -652,60 +652,7 @@ impl Session {
                 }
                 return;
             }
-            self.prep.build = None;
-            // (taken whatever the end was, so it never reaches a later build)
-            let pending = self.prep.pending.take();
-            let mine = self.preview_build.as_ref().is_some_and(|p| Arc::ptr_eq(p, &b));
-            let deferred = b.deferred_for_visibility();
-            let interrupted = deferred && b.done.load(Ordering::Relaxed) < b.total;
-            // run to the end with nothing failed, in the library it was started in: this view's
-            // previews are all made, and it isn't gone over again when the library is next opened
-            if mine
-                && wanted
-                && !b.cancel.load(Ordering::Relaxed)
-                && !interrupted
-                && b.failed.load(Ordering::Relaxed) == 0
-                && b.error().is_none()
-                && let Some((generation, marker)) = pending
-                && generation == self.library_generation()
-                && self.prep.prepared.first() != Some(&marker)
-            {
-                let previous = self.prep.prepared.clone();
-                self.prep.remember(marker);
-                // (not saved: not remembered either, and nothing is left unsaved for it, since the
-                // library only goes over its photos again)
-                if self.library.as_ref().is_some_and(|l| l.on_disk)
-                    && let Err(e) = self.save_prefs_or_undo(|s| s.prep.prepared = previous)
-                {
-                    log::warn!("background preparation: {e}");
-                }
-            }
-            if b.cancel.load(Ordering::Relaxed) {
-                if deferred {
-                    self.prep.deferred = None;
-                }
-                if wanted && (mine || deferred) {
-                    // stopped from its row: not again for this view
-                    self.prep.declined_for = self.prep.started_for;
-                } else {
-                    // replaced by a build that was asked for, or switched off: may start again later
-                    self.prep.started_for = None;
-                }
-            } else if mine
-                && wanted
-                && b.error().is_some()
-                && let Some(sig) = self.prep.started_for.take()
-            {
-                // the build started but its render workers could not (the error is shown): this view
-                // tries again after a while, as one whose build could not start
-                self.prep.retry_at = web_time::Instant::now().checked_add(RETRY_AFTER).map(|at| (sig, at));
-            } else if deferred {
-                if interrupted {
-                    self.prep.started_for = None;
-                } else {
-                    self.prep.deferred = None;
-                }
-            }
+            self.finish_prep_build(&b, wanted);
         }
         if !wanted {
             self.drop_plan();
@@ -834,6 +781,64 @@ impl Session {
         self.prep.plan = Some(Planning { sig, view, plan, cache, generation, revision, standard });
         self.prep.deferred = deferred.then_some(Deferred { sig, view });
         self.advance_plan(at, backward);
+    }
+
+    /// Record a completed view or preserve eligibility for interrupted work.
+    fn finish_prep_build(&mut self, b: &Arc<PreviewBuild>, wanted: bool) {
+        self.prep.build = None;
+        // (taken whatever the end was, so it never reaches a later build)
+        let pending = self.prep.pending.take();
+        let mine = self.preview_build.as_ref().is_some_and(|p| Arc::ptr_eq(p, b));
+        let deferred = b.deferred_for_visibility();
+        let interrupted = deferred && b.done.load(Ordering::Relaxed) < b.total;
+        // run to the end with nothing failed, in the library it was started in: this view's
+        // previews are all made, and it isn't gone over again when the library is next opened
+        if mine
+            && wanted
+            && !b.cancel.load(Ordering::Relaxed)
+            && !interrupted
+            && b.failed.load(Ordering::Relaxed) == 0
+            && b.error().is_none()
+            && let Some((generation, marker)) = pending
+            && generation == self.library_generation()
+            && self.prep.prepared.first() != Some(&marker)
+        {
+            let previous = self.prep.prepared.clone();
+            self.prep.remember(marker);
+            // (not saved: not remembered either, and nothing is left unsaved for it, since the
+            // library only goes over its photos again)
+            if self.library.as_ref().is_some_and(|l| l.on_disk)
+                && let Err(e) = self.save_prefs_or_undo(|s| s.prep.prepared = previous)
+            {
+                log::warn!("background preparation: {e}");
+            }
+        }
+        if b.cancel.load(Ordering::Relaxed) {
+            if deferred {
+                self.prep.deferred = None;
+            }
+            if wanted && (mine || deferred) {
+                // stopped from its row: not again for this view
+                self.prep.declined_for = self.prep.started_for;
+            } else {
+                // replaced by a build that was asked for, or switched off: may start again later
+                self.prep.started_for = None;
+            }
+        } else if mine
+            && wanted
+            && b.error().is_some()
+            && let Some(sig) = self.prep.started_for.take()
+        {
+            // the build started but its render workers could not (the error is shown): this view
+            // tries again after a while, as one whose build could not start
+            self.prep.retry_at = web_time::Instant::now().checked_add(RETRY_AFTER).map(|at| (sig, at));
+        } else if deferred {
+            if interrupted {
+                self.prep.started_for = None;
+            } else {
+                self.prep.deferred = None;
+            }
+        }
     }
 
     fn update_prep_build(&mut self, build: &Arc<PreviewBuild>, wanted: bool, scope: Scope, at: Option<PhotoId>, backward: bool) {
