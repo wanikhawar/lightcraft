@@ -388,6 +388,11 @@ bit-identical, and one (the point colour range overlay) has max 2 LSB on 0.0002%
 mean 0.0003 LSB. That is the same picture as on Metal, inside the bounds
 (`cargo test -p lightcraft-gpu --release --test it equivalence:: -- --nocapture`).
 
+**Intel Iris Xe (RPL-U, ANV, Mesa 26.0.8, Linux 7.0), 2026-12-11**, the first Intel GPU verified: all
+35 tests pass with an empty skip log, 419 compared cases. 28 are bit-identical and every 8-bit case
+differs by max 1 LSB. The float HDR cases differ by at most 0.135 of an 8-bit step (the banded
+3000 × 2000 render), the others by at most 0.028.
+
 **Running them without a GPU (issue #1050).** `Gpu::new` turns down software adapters, so on a
 machine without a hardware GPU (a VM, a container) every GPU test skips.
 `LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1` lets them through for one run (tests only: the app never sets it):
@@ -544,6 +549,10 @@ A view's stages keep an uploaded source only up to 96 MB (a Preview-level source
   and cgroup limits: on Linux it is the smaller of `MemTotal` and the process's cgroup memory limit
   (`memory.max`, walking the process's cgroup and up to 64 ancestor levels towards the mount point;
   v1 `memory.limit_in_bytes`), as is merge's 75 %.
+- On desktop, after 60 s without rendering, the renderer clears per-view CPU and GPU stage
+  caches and frees any buffers they return to the pool. The displayed textures stay on screen.
+  The next edit rebuilds the stages. Pending work or a zoom window (including Before and
+  Compare) prevents both idle trims so the next pan can reuse the uploaded original.
 - Decodes free the file's bytes and the raw samples as soon as they are consumed and colour /
   crop / orient in place. macOS keeps freed large blocks resident ("reusable") until the system
   is short of memory, so the resident size climbed with every photo decoded; the apps install
