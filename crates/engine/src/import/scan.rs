@@ -368,7 +368,17 @@ pub(crate) fn scan_files(mut input: ScanInput, files: Vec<String>, progress: &Sc
             }
         }
     }
-    let todo: Vec<String> = files.iter().filter(|f| !by_path.contains_key(Path::new(f))).cloned().collect();
+    let mut todo = Vec::new();
+    for file in &files {
+        if let Some((id, ..)) = by_path.get(Path::new(file)) {
+            if !input.library.photo(*id).is_some_and(|p| p.deleted) {
+                continue;
+            }
+            // Import as new will use the current file, not the trashed record.
+            input.cache.remove(file);
+        }
+        todo.push(file.clone());
+    }
     progress.total.store(todo.len(), Relaxed);
     // probes from a preceding `scan` are reused when the file is unchanged (same size); a file that
     // can't be looked at counts as unchanged (✕ set while they are checked: no more round trips to the
@@ -399,9 +409,35 @@ pub(crate) fn scan_files(mut input: ScanInput, files: Vec<String>, progress: &Sc
     // (a content's browsed first copy: its path, until the first file of its own with that content stands in for it)
     let mut browsed_first: HashMap<String, String> = HashMap::new();
     for f in files {
-        if let Some((_, c, hash)) = by_path.get(Path::new(&f)) {
+        if let Some((id, c, hash)) = by_path.get(Path::new(&f)) {
             let mut c = c.clone();
             c.name = Path::new(&f).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| f.clone());
+            if let Some(photo) = input.library.photo(*id)
+                && photo.deleted
+                && !photo.local
+                && !c.local
+                && photo.format.eq_ignore_ascii_case("DNG")
+                && let Some(recorded) = crate::cmd::missing::stored_hash(photo)
+            {
+                c.restore_refused = match probes.get(&f) {
+                    Some(Ok(info)) if info.content_hash.as_deref() == Some(recorded) => None,
+                    Some(Ok(info)) if info.format.eq_ignore_ascii_case("DNG") => {
+                        Some("this DNG could not be verified as the deleted photo's original".into())
+                    }
+                    Some(Err(e)) => Some(e.clone()),
+                    _ => Some("the file at this deleted photo's path has changed".into()),
+                };
+                if c.restore_refused.is_some() {
+                    c.duplicate = None;
+                }
+            }
+            // A stored capture time can be the file date. Read its provenance
+            // for the layout example, without preventing a restore on error.
+            if let Some(Ok(info)) = probes.remove(&f) {
+                c.date_from_file = info.captured.is_none() && info.file_modified.is_some();
+                c.captured = info.captured.clone().or_else(|| info.file_modified.clone());
+                kept.insert(f.clone(), info);
+            }
             // a browsed file the library has the content of (or an earlier file here promotes) is a duplicate
             if c.local
                 && let Some(h) = hash
@@ -429,6 +465,7 @@ pub(crate) fn scan_files(mut input: ScanInput, files: Vec<String>, progress: &Sc
                 (c.format, c.kind, c.width, c.height, c.file_size, c.captured) =
                     (info.format.clone(), info.kind, info.width, info.height, info.file_size, info.captured.clone());
                 // as the import will date it (a sidecar's date, when there is one, still wins there)
+                c.date_from_file = c.captured.is_none() && info.file_modified.is_some();
                 c.captured = c.captured.or_else(|| info.file_modified.clone());
                 c.preview_only = info.preview_only.clone();
                 if let Some(h) = &info.content_hash {
