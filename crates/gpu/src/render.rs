@@ -2273,3 +2273,49 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod lens_measurement {
+    use super::*;
+    fn ticks() -> u64 {
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+        stat.rsplit_once(')').unwrap().1.split_whitespace().skip(11).take(2).map(|n| n.parse::<u64>().unwrap()).sum()
+    }
+    #[test]
+    fn measure_lens_passes() {
+        let gpu = crate::device().expect("Vulkan adapter");
+        let (w, h) = if gpu.fits(72_000_000) { (6000, 4000) } else { (3000, 2000) };
+        eprintln!("{} {:?} {w}x{h}", gpu.info.name, gpu.info.backend);
+        let src = Rgb32f::from_fn(w, h, |x, y| [((x*11+y*7)%251) as f32 / 250.0; 3]);
+        let mut s = DevelopSettings::default();
+        s.lens_blur.enabled = true;
+        s.lens_blur.shape = lightcraft_develop::FocusShape::Round;
+        s.lens_blur.boost = 30.0;
+        for amount in [5., 100.] {
+            s.lens_blur.amount = amount;
+            let plan = lightcraft_pipeline::plan(&src, &SourceInfo::default(), &s, &RenderRequest::fit(w,h));
+            for device in [false,true] {
+                for iteration in 0..4 {
+                    gpu.trim(0);
+                    let _scope = crate::ctx::RenderScope::new(gpu);
+                    let mut cx = Cx::new(gpu);
+                    let img = gpu.upload(rgb_words(&src));
+                    cx.sync();
+                    crate::ctx::take_peak();
+                    crate::ctx::TRAFFIC.store(0, std::sync::atomic::Ordering::Relaxed);
+                    let cpu = ticks();
+                    let t = std::time::Instant::now();
+                    let out = if device { device_lens_blur(&mut cx, img, &plan).ok().expect("GPU pass") } else { host_lens_blur(&mut cx, &img, &plan) };
+                    cx.sync();
+                    let elapsed = t.elapsed().as_secs_f64()*1000.;
+                    let used = ticks()-cpu;
+                    let peak = crate::ctx::take_peak().0;
+                    let bytes = crate::ctx::TRAFFIC.load(std::sync::atomic::Ordering::Relaxed);
+                    assert!(!crate::ctx::failed());
+                    eprintln!("amount={amount} device={device} iteration={iteration} wall_ms={elapsed:.2} cpu_ticks={used} peak={peak} transfer={bytes}");
+                    std::hint::black_box(out);
+                }
+            }
+        }
+    }
+}

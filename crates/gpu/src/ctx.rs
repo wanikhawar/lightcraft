@@ -368,6 +368,7 @@ thread_local! {
 /// Bytes of device buffers that exist (in use, retired or pooled).
 static ALLOCATED: AtomicU64 = AtomicU64::new(0);
 /// Most bytes allocated since [`take_peak`] (profiling).
+pub(crate) static TRAFFIC: AtomicU64 = AtomicU64::new(0);
 static PEAK: AtomicU64 = AtomicU64::new(0);
 
 /// The most bytes allocated since the last call; starts over from what is allocated now.
@@ -701,6 +702,7 @@ impl Gpu {
 
     /// Upload 32-bit values.
     pub fn upload<T: bytemuck::Pod>(&self, data: &[T]) -> Buf {
+        TRAFFIC.fetch_add(std::mem::size_of_val(data) as u64, Ordering::Relaxed);
         let bytes: &[u8] = bytemuck::cast_slice(data);
         let len = bytes.len() / 4;
         // A failed render runs no further GPU work (`Gpu::submit` skips the submission and the
@@ -884,6 +886,7 @@ impl Gpu {
     /// earlier failure in the same render nothing more is submitted. `T` is always a 32-bit type
     /// at the call sites (the copy and the readback tail are defined in 32-bit words).
     pub fn finish_and_read<T: bytemuck::Pod>(&self, mut enc: wgpu::CommandEncoder, src: &Buf, len: usize) -> Vec<T> {
+        TRAFFIC.fetch_add((len * 4) as u64, Ordering::Relaxed);
         let zeros = || vec![<T as bytemuck::Zeroable>::zeroed(); len];
         if failed() {
             return zeros();
