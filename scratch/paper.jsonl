@@ -1,0 +1,6 @@
+{"method": "engine.execute", "params": {"command": "view.theme", "params": {"theme": "paper"}}}
+{"method": "ui.set", "params": {"language": "en"}}
+{"method": "ui.set", "params": {"view": "detail", "right": "edit", "openSections": ["light"], "presets": false}}
+{"method": "engine.execute", "params": {"command": "develop.set", "params": {"values": {"light.exposure": 0.5, "effects.clarity": 15}}}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/paper.png"}}
