@@ -199,6 +199,50 @@ mod in_the_loupe {
         (fixture, h, native)
     }
 
+    #[test]
+    fn measure_idle_resume_6318() {
+        let (mut h, _) = demo_detail_in([1400., 900.]);
+        eprintln!("adapter {:?}", lightcraft_engine::gpu::adapter_name());
+        let first = h.app.session.active().unwrap();
+        let next = h.app.session.visible_cloned().into_iter().find(|id| *id != first).unwrap();
+        let mut tick = 0;
+        for scenario in ["fit", "switch", "zoom"] {
+            if scenario == "switch" {
+                assert_eq!(h.request("engine.execute", json!({"command":"library.select","params":{"ids":[next.0]}}), T)["ok"], true);
+            }
+            if scenario == "zoom" {
+                h.app.ui.zoom = crate::state::Zoom::Percent(100.);
+            }
+            assert!(h.settle(SETTLE));
+            for pause in [0, 4, 62, 4, 62, 4, 62] {
+                let before = h.app.renderer.memory();
+                let key = h.app.renderer.textures[&Slot::Main].key;
+                let uploads = lightcraft_engine::gpu::source_uploads();
+                std::thread::sleep(Duration::from_secs(pause));
+                assert!(h.settle(SETTLE));
+                let after = h.app.renderer.memory();
+                assert_eq!(h.app.renderer.textures[&Slot::Main].key, key);
+                tick += 1;
+                let start = std::time::Instant::now();
+                assert_eq!(
+                    h.request("engine.execute", json!({"command":"develop.set","params":{"control":"light.exposure","value":tick as f64 * 0.05}}), T)
+                        ["ok"],
+                    true
+                );
+                assert!(h.settle(SETTLE));
+                let ms = start.elapsed().as_secs_f64() * 1000.;
+                let tex = &h.app.renderer.textures[&Slot::Main];
+                assert_ne!(tex.key, key);
+                assert_eq!(Some(tex.photo), h.app.session.active());
+                eprintln!(
+                    "RESUME {scenario} pause={pause} ms={ms:.1} uploads={} before={} after={}",
+                    lightcraft_engine::gpu::source_uploads() - uploads,
+                    before["stageCaches"],
+                    after["stageCaches"]
+                );
+            }
+        }
+    }
     fn rendered_long_edge(h: &Headless) -> usize {
         let t = h.app.renderer.textures.get(&Slot::Main).expect("the loupe rendered");
         t.size[0].max(t.size[1])

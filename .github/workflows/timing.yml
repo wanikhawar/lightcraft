@@ -1,0 +1,24 @@
+name: Test timing (scratch)
+
+# Fork-only scratch workflow: measures per-test times. Never merged upstream.
+on:
+  push:
+    branches: ["timing/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  timing:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      command: .github/timing/run.sh
+      artifact-name: test-timing
+      artifact-path: timing/
+      timeout-minutes: 150
+      tools: ""
+      packages: >-
+        pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
+        libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+        libgl1-mesa-dev libdbus-1-dev
