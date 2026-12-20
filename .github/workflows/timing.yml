@@ -1,0 +1,27 @@
+name: Build Lens Blur benchmark
+on:
+  push:
+    branches: ["timing/lens-laptop-6332-*"]
+permissions:
+  contents: read
+jobs:
+  build-benchmark:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      tools: ""
+      packages: pkg-config mesa-vulkan-drivers
+      artifact-name: lens-laptop
+      artifact-path: laptop-bench/
+      command: |
+        set -eu
+        export CARGO_PROFILE_RELEASE_DEBUG=0
+        cargo test --release --locked -p lightcraft-gpu --lib --no-run --message-format=json-render-diagnostics > build.json
+        binary=$(jq -r 'select(.reason=="compiler-artifact" and .target.name=="lightcraft_gpu" and .executable!=null) | .executable' build.json)
+        export LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1 LIGHTCRAFT_GPU=1
+        cargo test --release --locked -p lightcraft-gpu lens_blur -- --nocapture --test-threads=1
+        cargo test --release --locked -p lightcraft-pipeline lens_blur -- --nocapture
+        mkdir laptop-bench
+        cp "$binary" laptop-bench/lens-bench
+        cd laptop-bench
+        sha256sum lens-bench | tee checksums
+        ./lens-bench --list | grep 'measure_lens_passes'

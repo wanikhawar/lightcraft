@@ -2277,3 +2277,152 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod lens_measurement {
+    use super::*;
+    use crate::ctx::{ErrorScopes, RenderScope, TRAFFIC, take_failure, take_peak};
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::time::Instant;
+
+    fn ticks() -> u64 {
+        let stat = std::fs::read_to_string("/proc/self/stat").expect("process stat");
+        stat.rsplit_once(')')
+            .expect("process stat command")
+            .1
+            .split_whitespace()
+            .skip(11)
+            .take(2)
+            .map(|n| n.parse::<u64>().expect("process CPU ticks"))
+            .sum()
+    }
+
+    fn check_errors(errors: ErrorScopes) -> Result<(), &'static str> {
+        let scoped = errors.pop();
+        let reported = take_failure();
+        match scoped.or(reported) {
+            None => Ok(()),
+            Some(failure) => match failure.kind {
+                FailKind::Limit => Err("buffer_limit"),
+                FailKind::OutOfMemory => Err("out_of_memory"),
+                _ => panic!("GPU trial failed: {}", failure.reason),
+            },
+        }
+    }
+
+    fn trial(
+        gpu: &Gpu,
+        src: &Rgb32f,
+        plan: &Plan<'_>,
+        device: bool,
+        iteration: usize,
+    ) -> Result<Option<Vec<f32>>, &'static str> {
+        // Both paths share one pool. Give every trial the same starting state for peak accounting.
+        gpu.trim(0);
+        let _scope = RenderScope::new(gpu);
+        let errors = ErrorScopes::push(gpu);
+        let mut cx = Cx::new(gpu);
+        let words = rgb_words(src);
+        let img = gpu.upload(words);
+        cx.sync();
+        take_peak();
+        TRAFFIC.store(0, Relaxed);
+
+        let start = (iteration != 0).then(|| (ticks(), Instant::now()));
+        let out = if device {
+            device_lens_blur(&mut cx, img, plan).ok()
+        } else {
+            let out = host_lens_blur(&mut cx, &img, plan);
+            // The read consumed the encoder. Submit the host result's queued upload before waiting.
+            let _ = gpu.submit([]);
+            Some(out)
+        };
+        cx.sync();
+        let timing = start.map(|(cpu, wall)| (wall.elapsed().as_secs_f64() * 1000.0, ticks() - cpu));
+        let (peak, _) = take_peak();
+        let bytes = TRAFFIC.load(Relaxed);
+
+        check_errors(errors)?;
+        let out = out.ok_or("device_pass_rejected")?;
+        if let Some((wall_ms, cpu_ticks)) = timing {
+            let (w, h) = (plan.w, plan.h);
+            let amount = plan.settings.lens_blur.amount;
+            let radius_px = lightcraft_pipeline::lens_blur::radius_px(&plan.settings, plan.px_per_long);
+            eprintln!(
+                "lens_bench event=sample width={w} height={h} amount={amount} radius_px={radius_px} device={device} iteration={iteration} wall_ms={wall_ms:.3} cpu_ticks={cpu_ticks} peak={peak} transfer={bytes}"
+            );
+            std::hint::black_box(out);
+            Ok(None)
+        } else {
+            let errors = ErrorScopes::push(gpu);
+            let output = cx.read(&out, words.len());
+            check_errors(errors)?;
+            Ok(Some(output))
+        }
+    }
+
+    fn measure_size(gpu: &Gpu, w: usize, h: usize) -> Result<(), &'static str> {
+        if !gpu.fits(w * h * 3) {
+            return Err("rgb_buffer_limit");
+        }
+        let src = Rgb32f::from_fn(w, h, |x, y| [((x * 11 + y * 7) % 251) as f32 / 250.0; 3]);
+        let mut s = DevelopSettings::default();
+        s.lens_blur.enabled = true;
+        s.lens_blur.shape = lightcraft_develop::FocusShape::Round;
+        s.lens_blur.boost = 30.0;
+        for amount in [5.0, 100.0] {
+            s.lens_blur.amount = amount;
+            let plan = lightcraft_pipeline::plan(&src, &SourceInfo::default(), &s, &RenderRequest::fit(w, h));
+            let radius_px = lightcraft_pipeline::lens_blur::radius_px(&s, plan.px_per_long);
+            assert!(radius_px >= 0.5, "lens blur must run");
+            let device = trial(gpu, &src, &plan, true, 0)?.expect("device warmup output");
+            let host = trial(gpu, &src, &plan, false, 0)?.expect("host warmup output");
+            assert_eq!(device.len(), w * h * 3);
+            assert_eq!(host.len(), device.len());
+
+            let mut max_abs = 0.0_f64;
+            let mut sum_abs = 0.0;
+            for (&a, b) in host.iter().zip(device) {
+                assert!(a.is_finite() && b.is_finite(), "non-finite warmup output");
+                let error = (f64::from(a) - f64::from(b)).abs();
+                max_abs = max_abs.max(error);
+                sum_abs += error;
+            }
+            let mean_abs = sum_abs / host.len() as f64;
+            drop(host);
+            eprintln!(
+                "lens_bench event=warmup width={w} height={h} amount={amount} radius_px={radius_px} order=device_host max_abs={max_abs:.9e} mean_abs={mean_abs:.9e}"
+            );
+
+            for iteration in 1..=5 {
+                let device_first = iteration % 2 == 0;
+                let _ = trial(gpu, &src, &plan, device_first, iteration)?;
+                let _ = trial(gpu, &src, &plan, !device_first, iteration)?;
+            }
+        }
+        eprintln!("lens_bench event=complete width={w} height={h}");
+        Ok(())
+    }
+
+    #[test]
+    fn measure_lens_passes() {
+        let _serial = crate::DEVICE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let gpu = crate::device().expect("Vulkan adapter");
+        let force_6mp = std::env::var("LIGHTCRAFT_LENS_6MP").is_ok_and(|value| value == "1");
+        eprintln!(
+            "lens_bench event=config backend={:?} force_6mp={force_6mp} pool=trim_each_trial peak_unit=bytes transfer_unit=bytes adapter={:?}",
+            gpu.info.backend, gpu.info.name
+        );
+        if !force_6mp {
+            let result = measure_size(gpu, 6000, 4000);
+            gpu.trim(0);
+            match result {
+                Ok(()) => return,
+                Err(reason) => eprintln!("lens_bench event=fallback width=6000 height=4000 reason={reason}"),
+            }
+        }
+        let result = measure_size(gpu, 3000, 2000);
+        gpu.trim(0);
+        result.expect("6 MP lens blur must fit");
+    }
+}
