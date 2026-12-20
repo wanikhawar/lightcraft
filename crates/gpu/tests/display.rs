@@ -69,7 +69,7 @@ fn display_renders_match_readback_renders() {
             let Some(Output::Display { histogram, .. }) = lightcraft_gpu::render_display(&src, &raw, &s, &req, Some(&stages)) else { panic!("no texture") };
             let us = start.elapsed().as_micros();
             let count = WAITS.load(Relaxed);
-            if let Some(other) = reference { assert_eq!(histogram, other); } else { reference = Some(histogram); }
+            if let Some(other) = &reference { assert_eq!(&histogram, other); } else { reference = Some(histogram); }
             if round >= 4 {
                 eprintln!("SAMPLE before={before} elapsed_us={us} wait_us={} reads={count}",NS.load(Relaxed)/1000);
             }
