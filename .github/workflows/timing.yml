@@ -1,0 +1,21 @@
+name: Lens Blur measurements
+on:
+  push:
+    branches: ["timing/lens-blur-6332-*"]
+permissions:
+  contents: read
+jobs:
+  measure:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      tools: ""
+      packages: pkg-config mesa-vulkan-drivers
+      command: |
+        set -eu
+        export LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1
+        getconf CLK_TCK
+        export LIGHTCRAFT_GPU=1
+        cargo test --locked -p lightcraft-gpu --lib every_kernel_module_validates_without_a_gpu
+        cargo test --locked -p lightcraft-gpu blur -- --nocapture --test-threads=1
+        cargo test --locked -p lightcraft-pipeline lens_blur -- --nocapture
+        cargo test --locked -p lightcraft-gpu --lib measure_lens_passes -- --nocapture
