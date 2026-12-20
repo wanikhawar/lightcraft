@@ -1,0 +1,5 @@
+{"method": "engine.execute", "params": {"command": "view.theme", "params": {"theme": "charcoal"}}}
+{"method": "ui.set", "params": {"language": "en"}}
+{"method": "ui.set", "params": {"view": "photoGrid"}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/grid-charcoal-en.png"}}

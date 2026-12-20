@@ -1,0 +1,5 @@
+{"method": "engine.execute", "params": {"command": "view.theme", "params": {"theme": "paper"}}}
+{"method": "ui.set", "params": {"language": "en"}}
+{"method": "ui.set", "params": {"view": "detail", "right": "negative", "rightWidth": 300}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/negative-paper-en.png"}}
