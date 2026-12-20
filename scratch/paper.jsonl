@@ -1,0 +1,7 @@
+{"method": "engine.execute", "params": {"command": "view.theme", "params": {"theme": "paper"}}}
+{"method": "ui.set", "params": {"language": "en"}}
+{"method": "engine.execute", "params": {"command": "edit.selectAll", "params": {}}}
+{"method": "engine.execute", "params": {"command": "print.set", "params": {"layout": {"style": "contactSheet"}}}}
+{"method": "engine.execute", "params": {"command": "dialog.print", "params": {}}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/paper.png"}}
