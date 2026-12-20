@@ -10,10 +10,10 @@ jobs:
     with:
       tools: ""
       packages: pkg-config mesa-vulkan-drivers
+      artifact-name: preview-hardware
+      artifact-path: preview-bench
       command: |
         set -euo pipefail
-        export LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1 LIGHTCRAFT_GPU=1 LIGHTCRAFT_GPU_BACKEND=vulkan
-        unset LIGHTCRAFT_PROFILE
-        cargo test --locked -p lightcraft-gpu --test display -- --nocapture |& tee /tmp/display.log
-        grep -q 'SAMPLE before=false' /tmp/display.log
-        cargo test --locked -p lightcraft-gpu --lib unwritten -- --nocapture --test-threads=1
+        cargo test --locked -p lightcraft-gpu --test display --no-run --message-format=json > /tmp/preview-build.json
+        cp "$(jq -r 'select(.target.name == "display" and .executable != null) | .executable' /tmp/preview-build.json)" preview-bench
+        sha256sum preview-bench

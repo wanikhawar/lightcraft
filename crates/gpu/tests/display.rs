@@ -39,7 +39,7 @@ fn display_renders_match_readback_renders() {
         lightcraft_testkit::skip!(Gpu, "no GPU adapter");
         return;
     };
-    eprintln!("adapter {:?}", info); if false {
+    eprintln!("adapter {:?}", info); if info.device_type == wgpu::DeviceType::Cpu {
         lightcraft_testkit::skip!(Gpu, "software adapter");
         return;
     }
@@ -58,11 +58,11 @@ fn display_renders_match_readback_renders() {
     let src = Arc::new(lightcraft_scenes::demo_library()[0].render(640, 427));
     let req = RenderRequest { quality: Quality::Draft, ..RenderRequest::fit(640, 427) };
     let stages = StageCache::default();
-    for round in 0..24 {
+    for round in 0..220 {
         let mut reference = None;
         for before in [round % 2 == 0, round % 2 != 0] {
             BASELINE.store(before, Relaxed);
-            s.light.exposure = if round % 2 == 0 { 0.4 } else { 0.6 };
+            s.light.exposure = if (round / 2) % 2 == 0 { 0.4 } else { 0.6 };
             WAITS.store(0, Relaxed);
             NS.store(0, Relaxed);
             let start = std::time::Instant::now();
@@ -70,7 +70,7 @@ fn display_renders_match_readback_renders() {
             let us = start.elapsed().as_micros();
             let count = WAITS.load(Relaxed);
             if let Some(other) = &reference { assert_eq!(&histogram, other); } else { reference = Some(histogram); }
-            if round >= 4 {
+            if round >= 20 {
                 eprintln!("SAMPLE before={before} elapsed_us={us} wait_us={} reads={count}",NS.load(Relaxed)/1000);
             }
         }
