@@ -642,6 +642,28 @@ fn work_keeps_an_original_and_a_sidecar_for_owners_added_after_the_survey() {
 }
 
 #[test]
+fn missing_and_shared_files_need_no_erase_consent() {
+    let dir = Scratch::new("no-erase-needed");
+    let shared = dir.file("nas/shared.jpg", "shared");
+    let mut s = session(&dir);
+    let keeper = add(&mut s, &shared);
+    let ids = [PhotoId(add(&mut s, &shared)), PhotoId(add(&mut s, &dir.at("nas/gone.jpg")))];
+    let cancel = AtomicBool::new(false);
+    let plan = TrashPlan::new(&s, &ids, "photo.trashFiles").unwrap();
+    let survey = plan.survey(&cancel, None);
+    assert!(survey.no_trash_ids().next().is_none());
+    let work = plan.work(&s, survey, &HashSet::new(), &cancel, None).unwrap();
+    let finish = work.finish(&mut s, "photo.trashFiles");
+    let result = finish.result.unwrap();
+    assert_eq!(result["shared"], 1);
+    assert_eq!(result["missing"], 1);
+    assert_eq!(result["noTrash"], json!([]));
+    assert!(finish.retry_survey.no_trash_ids().next().is_none());
+    assert!(has(&s, keeper) && exists(&shared));
+    assert!(ids.iter().all(|id| !has(&s, id.0)));
+}
+
+#[test]
 fn photos_on_a_disk_without_a_trash_are_not_touched_before_the_question() {
     const C: &str = "photo.trashFiles";
     let never = AtomicBool::new(false);
