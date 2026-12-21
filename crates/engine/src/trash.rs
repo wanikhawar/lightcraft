@@ -230,6 +230,12 @@ pub struct RestoreParent {
 }
 
 impl RestoreParent {
+    /// Unix may assign a new device number on remount. Only accept that change
+    /// when both the inode and a known birth time still identify the folder.
+    fn matches(&self, now: &Self) -> bool {
+        self.file_id == now.file_id && self.created == now.created && (self.volume == now.volume || (cfg!(unix) && self.created.is_some()))
+    }
+
     fn of(file: &Path) -> std::io::Result<Self> {
         let folder = file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
         let meta = std::fs::metadata(folder)?;
@@ -390,7 +396,7 @@ impl Undone {
                 // (another file under that name: not put back, the Trash is not asked)
                 let put = if FileMark::swapped(mark, path) {
                     Err("another file has its name in the Trash now".to_string())
-                } else if !RestoreParent::of(&t.from).is_ok_and(|now| now == *parent) {
+                } else if !RestoreParent::of(&t.from).is_ok_and(|now| parent.matches(&now)) {
                     Err(format!("{}: the original folder changed or cannot be reached", t.from.display()))
                 } else {
                     bin.put_back(path, &t.from).map_err(|e| e.to_string())
@@ -1242,6 +1248,18 @@ mod tests {
 
     use super::xdg::{Places, info_of, trash};
     use super::*;
+
+    #[test]
+    fn a_remounted_restore_folder_needs_a_matching_inode_and_known_birth_time() {
+        let original = RestoreParent { volume: 1, file_id: 7, created: Some(std::time::UNIX_EPOCH) };
+        let remounted = RestoreParent { volume: 2, ..original };
+        assert!(original.matches(&remounted));
+        assert!(!original.matches(&RestoreParent { file_id: 8, ..remounted }));
+        assert!(!original.matches(&RestoreParent { created: Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)), ..remounted }));
+        let unknown = RestoreParent { created: None, ..original };
+        assert!(!unknown.matches(&RestoreParent { created: None, ..remounted }));
+        assert!(unknown.matches(&unknown));
+    }
 
     /// Feature: the freedesktop Trash's note about a file
     ///   Scenario: the deletion date is the local time now, with no zone written
