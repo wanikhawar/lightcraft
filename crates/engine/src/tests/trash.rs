@@ -795,6 +795,26 @@ fn a_commit_keeps_failed_undo_restores_for_a_file_only_retry() {
 }
 
 #[test]
+fn switching_libraries_keeps_failed_restores_without_replaying_the_old_catalog() {
+    let dir = Scratch::new("switch-pending-restore");
+    let photo = dir.file("a.jpg", "ORIGINAL");
+    let mut s = session(&dir);
+    let id = add(&mut s, &photo);
+    trash(&mut s, &[id]);
+    std::fs::write(&photo, "IN THE WAY").unwrap();
+    s.undo_step().unwrap();
+
+    s.open_library(dir.0.join("other-library"), false).unwrap();
+    assert!(s.redo.is_empty());
+    assert_eq!(s.pending_trash_restores(), 1);
+    let before = s.catalog.to_snapshot();
+    std::fs::remove_file(&photo).unwrap();
+    assert!(s.retry_trash_restores().is_none());
+    assert_eq!(std::fs::read_to_string(&photo).unwrap(), "ORIGINAL");
+    assert_eq!(s.catalog.to_snapshot(), before);
+}
+
+#[test]
 fn retry_leaves_competing_trash_versions_pending_and_restores_other_files() {
     let dir = Scratch::new("competing-trash-restores");
     let photo = dir.file("a.jpg", "OLDER");

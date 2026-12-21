@@ -1068,11 +1068,12 @@ impl Session {
         self.auto_import_seen.clear();
         self.watched_copies.change_library();
         self.reload_tickets = Default::default();
-        for entry in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+        for entry in &mut self.undo {
             self.pending_sidecar_repairs.append(&mut entry.retry_sidecars);
         }
         self.undo.clear();
-        self.redo.clear();
+        let redo = std::mem::take(&mut self.redo);
+        self.discard_redo(redo);
         // photo ids are per library: positions set in the last one say nothing about this one's
         self.gps_edited.clear();
         self.gps_unconfirmed.clear();
