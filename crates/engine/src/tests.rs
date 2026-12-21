@@ -19,6 +19,7 @@ mod crop_aspect;
 mod crop_aspects;
 mod cube_browser_bench;
 mod cube_profiles;
+mod custom_order;
 mod dcp;
 mod dcp_corpus;
 mod denoise;
@@ -85,6 +86,7 @@ mod task_queue;
 mod tracklog;
 mod vectorscope;
 mod view_follow;
+mod view_reconcile;
 mod waveform;
 pub(super) mod xmp;
 

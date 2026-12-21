@@ -5,6 +5,7 @@ use super::{
 };
 use crate::panels::masking::controls::Hit;
 use crate::state::RegionTarget;
+use craft::theme::TypeRole;
 
 /// What the user did to a face box this frame.
 pub(super) enum RegionEdit {
@@ -500,7 +501,6 @@ fn layout_labels(
     clip: Rect,
     (pad, caret): (egui::Vec2, f32),
 ) -> Vec<Option<Label>> {
-    let t = Tokens::get(p.ctx());
     // the labels, placed in the regions' order (so they don't move with the pointer), each clear of those before it
     // and of every box's × (so a click on a label or its ✓ never reaches another box's ×)
     let mut placed: Vec<Rect> = boxes.iter().filter(|(_, b)| b.intersects(clip)).map(|(_, b)| remove_button(*b, clip).expand(2.0)).collect();
@@ -520,7 +520,7 @@ fn layout_labels(
                 (None, None) if is_face && !dragging => (crate::i18n::tr("Add name").to_string(), Color32::from_gray(150), 190, true),
                 _ => return None,
             };
-            let galley = p.layout_no_wrap(text.clone(), t.font(13.0), color);
+            let galley = p.layout_no_wrap(text.clone(), Tokens::role_ctx(p.ctx(), TypeRole::Body), color);
             // an invitation comes and goes with the pointer: it is placed after the names, clear of them all, and
             // never moves one
             if invitation {
@@ -1358,8 +1358,8 @@ fn brush_tool(
     let density = app.ui.brush_density.clamp(1.0, 100.0);
     // the stroke goes into the selected mask (or a new one): in its coordinates
     let map = &map.for_mask_id(d, active);
-    let long = (map.rect.width().max(map.rect.height())) as f64;
-    let r = (app.ui.brush_size as f64 * long) as f32;
+    // sized as the render sizes the stroke: on the uncropped photo's long edge
+    let r = app.ui.brush_size * map.per_long();
     if let Some(h) = resp.hover_pos() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::None);
         // (the whole canvas, not the After pane: the cursor must stay visible over the Before pane)

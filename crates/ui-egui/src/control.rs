@@ -425,6 +425,7 @@ fn dialog_stays_open<T>(app: &LightcraftApp, d: &crate::state::Dialog, r: &Resul
                     // a report that can't be written or opened keeps what was typed (#1128 review)
                     | crate::state::Dialog::ReportBug { .. }
                     | crate::state::Dialog::TextPrompt { .. }
+                    | crate::state::Dialog::PasteSettings { .. }
             )))
         || (r.is_ok() && crate::panels::dialogs::keeps_open(app, d))
         || (r.is_err() && crate::lightroom_destination::keeps_open_on_error(app, d))
@@ -597,6 +598,13 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
                         ctx.request_repaint();
                         return err(e);
                     }
+                    if app.ui.crop_manual_open
+                        && !u.crop_manual_open
+                        && let Err(e) = app.finish_crop_manual_drag()
+                    {
+                        ctx.request_repaint();
+                        return err(e);
+                    }
                     u.toast = app.ui.toast.clone();
                     u.kept_wb_toast = app.ui.kept_wb_toast.clone();
                     u.keep_second_compare(&app.ui);
@@ -612,6 +620,9 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
                     u.right_shown_by_f8 = app.ui.right_shown_by_f8;
                     u.dialog = app.ui.dialog.clone();
                     u.status = app.ui.status.clone();
+                    // (session state: "said once per session" must survive a ui.set)
+                    u.legacy_sky_noticed = app.ui.legacy_sky_noticed;
+                    u.legacy_subject_noticed = app.ui.legacy_subject_noticed;
                     // the crop pan in progress or kept (runtime only, so a rebuild would drop it and
                     // the photo and frame would jump back)
                     u.crop_pan = app.ui.crop_pan;
@@ -620,6 +631,8 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
                     u.crop_pan_photo = app.ui.crop_pan_photo;
                     // the crop a Straighten drag began with: the drag's next step does not begin it again
                     u.crop_angle_from = app.ui.crop_angle_from;
+                    u.dragging_control = app.ui.dragging_control.take();
+                    u.dragging_interaction = app.ui.dragging_interaction.take();
                     u.keep_picked_aspect(&app.ui);
                     u.scope_region = app.ui.scope_region;
                     // the Map view's state that isn't saved (a copied position, Show Map approvals)
@@ -648,7 +661,10 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
                     (Ok(made), crate::state::Dialog::TextPrompt { .. }) => crate::dialogs::toast_created_folder(app, ctx, &d, made),
                     _ => {}
                 }
-                if dialog_stays_open(app, &d, &r) {
+                if dialog_stays_open(app, &d, &r)
+                    // a refused paste that opened the model download offer leaves that offer in place
+                    && !(matches!(d, crate::state::Dialog::PasteSettings { .. }) && app.ui.dialog.is_some())
+                {
                     app.ui.dialog = Some(d);
                 }
                 wrap(r)

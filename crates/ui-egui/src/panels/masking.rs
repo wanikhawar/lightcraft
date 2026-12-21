@@ -1,5 +1,6 @@
 //! The Masking panel: create masks, list them, edit components and local adjustments.
 
+use craft::theme::TypeRole;
 use egui::{Rect, Sense, Stroke, pos2, vec2};
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{ControlSpec, LocalAdjustments, MaskShape, Section, Track};
@@ -75,6 +76,20 @@ pub fn local_get(a: &LocalAdjustments, key: &str) -> f64 {
     serde_json::to_value(a).ok().and_then(|v| v.get(key).and_then(|x| x.as_f64())).unwrap_or(0.0)
 }
 
+/// A component's row text: its name, else a Describe component's prompt in quotes, else the
+/// tool's label (a SAM sky selection reads "Sky", and a SAM subject "Subject" or, inverted,
+/// "Background", like legacy ones).
+pub(crate) fn component_label(c: &lightcraft_develop::MaskComponent) -> String {
+    c.name.clone().unwrap_or_else(|| match &c.shape {
+        // a Subject / Background selection (Find Subject's people and animals; Background inverted)
+        MaskShape::Prompt { text, .. } if text == lightcraft_engine::segment::SUBJECT_PROMPT => {
+            menu_label(if c.invert { "Background" } else { "Subject" }).to_string()
+        }
+        MaskShape::Prompt { text, .. } if text != "sky" => format!("“{text}”"),
+        shape => menu_label(kind_label(shape).0).to_string(),
+    })
+}
+
 fn kind_label(s: &MaskShape) -> (&'static str, Icon) {
     match s {
         MaskShape::Brush { .. } => ("Brush", Icon::Brush),
@@ -87,6 +102,7 @@ fn kind_label(s: &MaskShape) -> (&'static str, Icon) {
         MaskShape::Sky => ("Sky", Icon::Sky),
         MaskShape::Background => ("Background", Icon::Subject),
         MaskShape::Object { .. } => ("Object", Icon::Subject),
+        MaskShape::Prompt { text, .. } if text == "sky" => ("Sky", Icon::Sky),
         MaskShape::Prompt { .. } => ("Describe", Icon::Subject),
         MaskShape::People { .. } => ("People", Icon::Subject),
         MaskShape::Landscape { .. } => ("Landscape", Icon::Sky),
@@ -412,7 +428,7 @@ fn mask_row(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &lightcraft_develop::
     }
     // a long name is cut short (with …) before the buttons, the full name on hover
     let color = if m.visible { t.text } else { t.text_disabled };
-    let g = one_line(ui.painter(), &m.name, t.font(13.0), color, (name_right - (r.left() + 32.0)).max(0.0));
+    let g = one_line(ui.painter(), &m.name, Tokens::role(ui, TypeRole::Body), color, (name_right - (r.left() + 32.0)).max(0.0));
     let elided = g.elided;
     let at = pos2(r.left() + 32.0, r.center().y - g.size().y / 2.0);
     register(ui, format!("maskName:{}", m.id), Rect::from_min_size(at, g.size()));
@@ -451,11 +467,8 @@ fn nested_parts(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &lightcraft_devel
 fn component_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &lightcraft_develop::Mask) {
     let t = Tokens::get(ui.ctx());
     for (i, c) in m.components.iter().enumerate() {
-        let (kind, icon) = kind_label(&c.shape);
-        let label = c.name.clone().unwrap_or_else(|| match &c.shape {
-            MaskShape::Prompt { text, .. } => format!("“{text}”"),
-            _ => menu_label(kind).to_string(),
-        });
+        let (_, icon) = kind_label(&c.shape);
+        let label = component_label(c);
         let row = ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
             paint(ui.painter(), r, icon, t.text_label);
@@ -492,7 +505,10 @@ fn component_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &lightcraft_dev
                 return;
             }
             // a long name is cut short (with …) before the options button, not past the panel
-            let text = format!("{op}{label}{}", if c.invert { crate::i18n::tr(" (inverted)") } else { "" });
+            // (a SAM Background's label already says it is inverted)
+            let named_inverted =
+                c.name.is_none() && matches!(&c.shape, MaskShape::Prompt { text, .. } if text == lightcraft_engine::segment::SUBJECT_PROMPT);
+            let text = format!("{op}{label}{}", if c.invert && !named_inverted { crate::i18n::tr(" (inverted)") } else { "" });
             let room = (ui.available_width() - crate::widgets::text_button_size(ui, "…") - ui.spacing().item_spacing.x).max(0.0);
             let ink = ui.visuals().text_color();
             let galley = one_line(ui.painter(), &text, egui::TextStyle::Body.resolve(ui.style()), ink, room);
@@ -906,7 +922,7 @@ mod mask_local_track {
 fn lens_blur_block(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &lightcraft_develop::Mask) {
     let a = &m.adjust;
     let open = !app.ui.section_folded("maskLensBlur");
-    let (resp, toggled) = crate::widgets::section_header(ui, "maskLensBlur", "Lens Blur", open, Some(!a.lens_blur_off));
+    let (resp, toggled) = crate::widgets::section_header(ui, "maskLensBlur", "Lens Blur", open, Some(!a.lens_blur_off), false);
     if let Some(on) = toggled {
         // switched on with nothing to blur: a visible amount, as the Edit section's Apply does
         let mut v = json!({"lens_blur_off": !on});
@@ -923,7 +939,7 @@ fn lens_blur_block(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &lightcraft_de
     ui.add_enabled_ui(!a.lens_blur_off, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 6 }).show(ui, |ui| {
             let t = Tokens::get(ui.ctx());
-            ui.label(egui::RichText::new(crate::i18n::tr("Blur")).color(t.text_dim).size(11.5));
+            ui.label(egui::RichText::new(crate::i18n::tr("Blur")).color(t.text_dim).font(Tokens::role(ui, TypeRole::Label)));
             let items = [("Selection", "inside"), ("Outside", "outside")];
             let side = if a.lens_blur_outside { 1 } else { 0 };
             if let Some(i) = crate::widgets::segmented(ui, "maskLensBlurSide", &items, Some(side), 2)
@@ -1014,7 +1030,7 @@ fn overlay_options(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr("Overlay")).color(t.text_dim)).selectable(false));
         // Reserve the original dropdown's size and automatic response ID. The SDK owns
         // its list, real focus, proposals and cancellation; only a pick runs the command.
-        let g = one_line(ui.painter(), menu_label(view.label()), t.font(12.5), t.text_label, f32::INFINITY);
+        let g = one_line(ui.painter(), menu_label(view.label()), Tokens::role(ui, TypeRole::Body), t.text_label, f32::INFINITY);
         let (id, rect) = ui.allocate_space(vec2(g.size().x + 44.0, g.size().y.max(20.0)));
         let entries: Vec<_> = MaskView::ALL.into_iter().map(|v| Entry::new(v.name().to_owned(), menu_label(v.label()))).collect();
         let out = Select::new(crate::i18n::tr("Overlay"), Bind::given(view.name().to_owned()), &entries).id(id).enabled(real).show_at(ui, rect);
@@ -1086,7 +1102,7 @@ fn overlay_options(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         label_rect.left_center(),
         egui::Align2::LEFT_CENTER,
         crate::i18n::tr("Opacity"),
-        t.font(12.5),
+        Tokens::role(ui, TypeRole::Body),
         if enabled { t.text_label } else { t.text_disabled },
     );
     let out = Slider::new(Bind::bound(&mut value).reset(spec.default), spec.min..=spec.max)
@@ -1234,7 +1250,7 @@ fn range_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, shape
             label_rect.left_center(),
             egui::Align2::LEFT_CENTER,
             caption,
-            t.font(12.5),
+            Tokens::role(ui, TypeRole::Body),
             if enabled { t.text_label } else { t.text_disabled },
         );
         let track = Slider::new(Bind::given(value).reset(spec.default), spec.min..=spec.max)
@@ -1341,7 +1357,7 @@ fn range_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, shape
     };
     match shape {
         MaskShape::LuminanceRange { lo, hi, lo_feather, hi_feather } => {
-            ui.label(egui::RichText::new(crate::i18n::tr("Select Luminance Range")).color(t.text_dim).size(11.5));
+            ui.label(egui::RichText::new(crate::i18n::tr("Select Luminance Range")).color(t.text_dim).font(Tokens::role(ui, TypeRole::Label)));
             let (lo, hi) = (*lo, *hi);
             let w = ui.available_width().min(240.0);
             let (_, rect) = ui.allocate_space(vec2(w, 18.0));
@@ -1467,14 +1483,16 @@ fn range_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, shape
                 }
                 app.run("mask.update", json!({"component": comp, "shape": s}))
             });
-            ui.label(egui::RichText::new(crate::i18n::tr("− harder border · + softer border")).color(t.text_dim).size(11.0));
+            ui.label(
+                egui::RichText::new(crate::i18n::tr("− harder border · + softer border")).color(t.text_dim).font(Tokens::role(ui, TypeRole::Caption)),
+            );
         }
         MaskShape::ColorRange { samples, refine } => {
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(crate::i18n::tr_format!("{} sample{}", samples.len(), if samples.len() == 1 { "" } else { "s" }))
                         .color(t.text_dim)
-                        .size(11.5),
+                        .font(Tokens::role(ui, TypeRole::Label)),
                 );
                 let picking = app.ui.tool == "colorRange";
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2033,7 +2051,7 @@ fn brush_settings(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             label_rect.left_center(),
             egui::Align2::LEFT_CENTER,
             caption,
-            t.font(12.5),
+            Tokens::role(ui, TypeRole::Body),
             if enabled { t.text_label } else { t.text_disabled },
         );
         let mut value = current;
@@ -2100,11 +2118,10 @@ fn brush_settings(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         (enabled && value.is_finite() && value != current).then_some(value.clamp(spec.min, spec.max))
     }
 
-    let t = Tokens::get(ui.ctx());
     let owner = (app.session.library_generation(), app.session.active(), app.session.active_mask);
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 0 }).show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(crate::i18n::tr("Brush")).font(t.semibold(13.0)));
+            ui.label(egui::RichText::new(crate::i18n::tr("Brush")).font(Tokens::role(ui, TypeRole::BodyStrong)));
             if text_button(ui, "brushAdd", crate::i18n::tr("Add"), !app.ui.brush_erase).clicked() {
                 app.ui.brush_erase = false;
             }

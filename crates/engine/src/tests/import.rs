@@ -3561,6 +3561,9 @@ fn import_restores_a_deleted_photo_duplicate_from_its_own_file() {
 fn restore_refuses_an_unrelated_file_at_the_deleted_path() {
     let (mut s, src, id) = trashed_photo("trash-different-pixels");
     write_png(&src.join("a.png"), 29);
+    let scanned = crate::import::scan(&mut s, &[src.join("a.png").to_string_lossy().to_string()]);
+    assert!(scanned[0].duplicate.is_none(), "not offered as a restore by path: {scanned:?}");
+    assert!(scanned[0].restore_refused.as_deref().is_some_and(|e| e.contains("deleted photo")), "the review says why it is refused: {scanned:?}");
     let r = s.execute("library.import", &json!({"paths": [src.join("a.png").to_string_lossy()]})).unwrap();
     assert_eq!((ids(&r, "restored"), ids(&r, "imported"), ids(&r, "failed")), (0, 0, 1), "{r}");
     assert!(s.catalog.photo(PhotoId(id)).unwrap().deleted);
@@ -4056,6 +4059,25 @@ fn import_reports_what_the_folder_walk_skipped() {
     let r = s.execute("library.import", &json!({"paths": [src.join("notes.txt").to_string_lossy()], "mode": "add"})).unwrap();
     assert_eq!(r["failed"].as_array().map(Vec::len), Some(1), "a file named on its own is tried: {r}");
     assert_eq!(r["skipped"], json!({"unreadable": 0, "unsupported": 0}), "{r}");
+    let _ = std::fs::remove_dir_all(&src);
+}
+
+#[cfg(unix)]
+#[test]
+fn import_and_preview_report_inaccessible_symlink_targets() {
+    let src = temp_dir("inaccessible-link");
+    write_png(&src.join("a.png"), 1);
+    std::os::unix::fs::symlink("loop.png", src.join("loop.png")).unwrap();
+
+    let mut s = Session::new().with_fs();
+    let paths = json!({"paths": [src]});
+    let preview = s.execute("library.importPreview", &paths).unwrap();
+    assert_eq!(preview["scanned"], 2, "the link stays a candidate: {preview}");
+    assert_eq!(preview["skipped"], json!({"unreadable": 0, "unsupported": 0, "inaccessible": 1}), "{preview}");
+    let report = s.execute("library.import", &paths).unwrap();
+    assert_eq!(ids(&report, "imported"), 1, "{report}");
+    assert_eq!(report["failed"].as_array().map(Vec::len), Some(1), "the link is reported as failed: {report}");
+    assert_eq!(report["skipped"], preview["skipped"], "{report}");
     let _ = std::fs::remove_dir_all(&src);
 }
 
