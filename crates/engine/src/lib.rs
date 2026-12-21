@@ -1828,6 +1828,10 @@ impl Session {
         let ran = step.run(bin.as_ref(), trash_job::library_holds(self));
         // (a file that did not come back is left alone: it is checked again as any other)
         self.files_found(&ran.back);
+        // Keep the cached answer if another entry has already appeared at a moved path.
+        for path in ran.moved.iter().filter(|p| p.try_exists().is_ok_and(|exists| !exists)).filter_map(|p| p.to_str()) {
+            self.media.availability.invalidate(path);
+        }
         (Some(ran.next), ran.note)
     }
 

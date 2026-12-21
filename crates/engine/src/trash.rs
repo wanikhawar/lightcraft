@@ -372,6 +372,8 @@ pub(crate) struct Ran {
     pub note: Option<String>,
     /// The files it really put back where they were (not those that never left).
     pub back: Vec<PathBuf>,
+    /// Paths affected by successful redo moves, including selected aliases.
+    pub moved: Vec<PathBuf>,
 }
 
 /// "1 file" / "3 files".
@@ -519,10 +521,11 @@ impl TrashStep {
                     }
                     returned.push(Returned { original, sidecars, aliases: taken.aliases.clone() });
                 }
-                Ran { next: TrashStep::Again(returned), note: undone.note(), back }
+                Ran { next: TrashStep::Again(returned), note: undone.note(), back, moved: Vec::new() }
             }
             TrashStep::Again(groups) => {
                 let (mut failed, mut stays) = (0usize, 0usize);
+                let mut moved = Vec::new();
                 // every original first, then the sidecars: one may be shared by an original of
                 // another group, and what is beside it is known only when they have moved
                 let (mut states, mut next) = (Vec::with_capacity(groups.len()), Vec::with_capacity(groups.len()));
@@ -530,8 +533,11 @@ impl TrashStep {
                     let (original, state) = match &g.original {
                         Place::Out(t) => (t.clone(), Original::Out),
                         Place::Back(r) => {
+                            let aliases: Vec<_> = g.aliases.iter().filter(|alias| crate::walk::same_link(&r.from, alias)).cloned().collect();
                             let (t, went) = take_again(r, bin);
                             if went {
+                                moved.push(r.from.clone());
+                                moved.extend(aliases);
                                 (t, Original::Went)
                             } else {
                                 failed += 1;
@@ -559,7 +565,9 @@ impl TrashStep {
                             }
                             Place::Back(r) => {
                                 let (t, went) = take_again(r, bin);
-                                if !went {
+                                if went {
+                                    moved.push(r.from.clone());
+                                } else {
                                     failed += 1;
                                 }
                                 t
@@ -578,7 +586,7 @@ impl TrashStep {
                         if stays == 1 { ("1 sidecar".to_string(), "stays", "it") } else { (format!("{stays} sidecars"), "stay", "them") };
                     notes.push(format!("{n} {stay}: another file may use {them}"));
                 }
-                Ran { next: TrashStep::PutBack(next), note: (!notes.is_empty()).then(|| notes.join("; ")), back: Vec::new() }
+                Ran { next: TrashStep::PutBack(next), note: (!notes.is_empty()).then(|| notes.join("; ")), back: Vec::new(), moved }
             }
         }
     }

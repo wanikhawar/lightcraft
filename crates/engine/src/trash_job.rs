@@ -1109,13 +1109,14 @@ pub struct TrashWork {
 
 struct NewOwners<'a> {
     originals: EntryOwners,
+    paths: HashMap<PhotoId, &'a str>,
     beside: Kept,
     real_folders: &'a HashMap<PathBuf, Option<PathBuf>>,
 }
 
 impl<'a> NewOwners<'a> {
     fn find(
-        s: &Session,
+        s: &'a Session,
         revision: u64,
         leaving: &[PhotoId],
         groups: &HashMap<PhotoId, Taken>,
@@ -1126,7 +1127,7 @@ impl<'a> NewOwners<'a> {
             return None;
         }
         let leaving: HashSet<_> = leaving.iter().copied().collect();
-        let paths: Vec<_> = match s.catalog.photos_changed_since(revision, Aspects::FILE.with(Aspects::PRESENCE)) {
+        let paths: HashMap<_, _> = match s.catalog.photos_changed_since(revision, Aspects::FILE.with(Aspects::PRESENCE)) {
             Some(ids) => ids.into_iter().filter(|id| !leaving.contains(id)).filter_map(|id| file_of(s, id).map(|p| (id, p))).collect(),
             None => catalog_paths(&s.catalog).filter(|(id, _)| !leaving.contains(id)).collect(),
         };
@@ -1139,10 +1140,10 @@ impl<'a> NewOwners<'a> {
             .filter_map(|g| EntryOwners::key(&real_entry(real_folders, &g.original.from)?))
             .collect();
         // Completing already-started moves or putting them back is required even after a stop.
-        let originals = EntryOwners::new(paths.iter().copied(), &wanted, moved_links, &AtomicBool::new(false));
+        let originals = EntryOwners::new(paths.iter().map(|(&id, &path)| (id, path)), &wanted, moved_links, &AtomicBool::new(false));
         let mut beside = Kept::default();
         let mut folders = HashMap::new();
-        for (_, path) in paths {
+        for &path in paths.values() {
             beside.add(path);
             let path = Path::new(path);
             if let Some(parent) = path.parent() {
@@ -1152,15 +1153,19 @@ impl<'a> NewOwners<'a> {
                 }
             }
         }
-        Some(Self { originals, beside, real_folders })
+        Some(Self { originals, paths, beside, real_folders })
     }
 
-    fn holds(&self, entry: &Path) -> bool {
+    fn paths_to(&self, entry: &Path) -> Vec<PathBuf> {
         // The moved entry is absent. An existing alternate-case entry is independent.
-        self.originals.of(entry).any(|owner| {
-            entry.file_name() == Some(owner.name.as_os_str())
-                || entry.with_file_name(&owner.name).symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        })
+        self.originals
+            .of(entry)
+            .filter(|owner| {
+                entry.file_name() == Some(owner.name.as_os_str())
+                    || entry.with_file_name(&owner.name).symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            })
+            .filter_map(|owner| self.paths.get(&owner.id).copied().map(PathBuf::from))
+            .collect()
     }
 
     fn holds_sidecar(&self, path: &Path) -> bool {
@@ -1187,11 +1192,17 @@ impl<'a> NewOwners<'a> {
         let mut sidecars_left = 0;
         for id in removed {
             let Some(mut group) = groups.remove(id) else { continue };
-            let put_original = group.original.now != Whereabouts::Erased
-                && real_entry(self.real_folders, &group.original.from).is_some_and(|entry| self.holds(&entry));
+            let owner_paths = if group.original.now != Whereabouts::Erased
+                && let Some(entry) = real_entry(self.real_folders, &group.original.from)
+            {
+                self.paths_to(&entry)
+            } else {
+                Vec::new()
+            };
+            let put_original = !owner_paths.is_empty();
             for sidecar in group.sidecars.extract_if(.., |sidecar| put_original || self.holds_sidecar(&sidecar.from)) {
                 let path = sidecar.from.clone();
-                if let Some(why) = recovery.restore(s, [(sidecar, Vec::new())]) {
+                if let Some(why) = recovery.restore(s, [Restore::new(sidecar, Vec::new())]) {
                     failed.push(json!({"id": id.0, "path": path, "why": why}));
                 } else {
                     sidecars_left += 1;
@@ -1199,7 +1210,8 @@ impl<'a> NewOwners<'a> {
             }
             if put_original {
                 let path = group.original.from.clone();
-                if let Some(why) = recovery.compensate(s, [group]) {
+                let restore = Restore { file: group.original, aliases: group.aliases, owner_paths };
+                if let Some(why) = recovery.restore(s, [restore]) {
                     failed.push(json!({"id": id.0, "path": path, "why": why}));
                 } else {
                     restored.push(*id);
@@ -1226,7 +1238,20 @@ pub struct TrashFinish {
 pub struct TrashRecovery {
     bin: Arc<dyn Bin>,
     library: Arc<()>,
-    pending: Vec<(Trashed, Vec<PathBuf>)>,
+    pending: Vec<Restore>,
+}
+
+struct Restore {
+    file: Trashed,
+    aliases: Vec<PathBuf>,
+    /// New owners' catalog paths, which may reach the entry through a chain of links.
+    owner_paths: Vec<PathBuf>,
+}
+
+impl Restore {
+    fn new(file: Trashed, aliases: Vec<PathBuf>) -> Self {
+        Self { file, aliases, owner_paths: Vec::new() }
+    }
 }
 
 impl TrashRecovery {
@@ -1236,7 +1261,7 @@ impl TrashRecovery {
             .into_iter()
             .flat_map(|g| std::iter::once((g.original, g.aliases)).chain(g.sidecars.into_iter().map(|sidecar| (sidecar, Vec::new()))))
             .filter_map(|(place, aliases)| match place {
-                Place::Out(file) if matches!(file.now, Whereabouts::At { .. }) => Some((file, aliases)),
+                Place::Out(file) if matches!(file.now, Whereabouts::At { .. }) => Some(Restore::new(file, aliases)),
                 _ => None,
             })
             .collect();
@@ -1257,9 +1282,9 @@ impl TrashRecovery {
     fn compensate(&mut self, s: &Session, taken: impl IntoIterator<Item = Taken>) -> Option<String> {
         self.restore(
             s,
-            taken
-                .into_iter()
-                .flat_map(|g| std::iter::once((g.original, g.aliases)).chain(g.sidecars.into_iter().map(|sidecar| (sidecar, Vec::new())))),
+            taken.into_iter().flat_map(|g| {
+                std::iter::once(Restore::new(g.original, g.aliases)).chain(g.sidecars.into_iter().map(|sidecar| Restore::new(sidecar, Vec::new())))
+            }),
         )
     }
 
@@ -1283,17 +1308,26 @@ impl TrashRecovery {
         undone.note()
     }
 
-    fn restore(&mut self, s: &Session, files: impl IntoIterator<Item = (Trashed, Vec<PathBuf>)>) -> Option<String> {
+    fn restore(&mut self, s: &Session, files: impl IntoIterator<Item = Restore>) -> Option<String> {
         let mut undone = Undone::default();
         let mut back = Vec::new();
-        for (file, aliases) in files {
-            if let Place::Out(file) = undone.put(&file, self.bin.as_ref(), &aliases, &mut back)
-                && matches!(file.now, Whereabouts::At { .. })
-            {
-                self.pending.push((file, aliases));
+        let mut owners = Vec::new();
+        let same_library = Arc::ptr_eq(&self.library, &s.library_identity);
+        for Restore { file, aliases, owner_paths } in files {
+            match undone.put(&file, self.bin.as_ref(), &aliases, &mut back) {
+                Place::Out(file) if matches!(file.now, Whereabouts::At { .. }) => self.pending.push(Restore { file, aliases, owner_paths }),
+                Place::Back(_) if same_library && matches!(file.now, Whereabouts::At { .. }) && !owner_paths.is_empty() => {
+                    owners.push((file.from, owner_paths));
+                }
+                _ => {}
             }
         }
-        if Arc::ptr_eq(&self.library, &s.library_identity) {
+        if same_library {
+            for (from, owner_paths) in owners {
+                if let Ok(restored) = from.canonicalize() {
+                    back.extend(owner_paths.into_iter().filter(|path| path.canonicalize().is_ok_and(|now| now == restored)));
+                }
+            }
             s.files_found(&back);
         }
         undone.note()

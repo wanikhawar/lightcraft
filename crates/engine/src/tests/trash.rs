@@ -1322,6 +1322,54 @@ fn undo_refreshes_only_selected_aliases_that_still_lead_to_the_restored_entry() 
 
 #[cfg(unix)]
 #[test]
+fn redo_invalidates_moved_paths_and_keeps_a_retargeted_alias_cached() {
+    struct RetargetOnMove {
+        bin: Arc<FolderBin>,
+        link: String,
+        to: String,
+    }
+
+    impl Bin for RetargetOnMove {
+        fn trash(&self, path: &Path) -> Result<Option<PathBuf>, BinError> {
+            let moved = self.bin.trash(path)?;
+            if path.extension().is_some_and(|ext| ext == "jpg") {
+                std::fs::remove_file(&self.link).unwrap();
+                std::os::unix::fs::symlink(&self.to, &self.link).unwrap();
+            }
+            Ok(moved)
+        }
+    }
+
+    let dir = Scratch::new("redo-availability");
+    let original = dir.file("real/a.jpg", "A");
+    let sidecar = dir.file("real/a.xmp", "XMP");
+    dir.file("other/a.jpg", "OTHER");
+    for link in ["alias", "retargeted"] {
+        std::os::unix::fs::symlink(dir.at("real"), dir.at(link)).unwrap();
+    }
+    let alias = dir.at("alias/a.jpg");
+    let retargeted = dir.at("retargeted/a.jpg");
+    let mut s = session(&dir);
+    let ids = [&original, &alias, &retargeted].map(|path| add(&mut s, path));
+    assert_eq!(trash(&mut s, &ids)["trashed"], 2);
+    s.media.availability.run_in_background(Arc::new(|| {}));
+    s.undo_step().unwrap();
+    assert!([&original, &alias, &sidecar, &retargeted].into_iter().all(|path| s.media.availability.exists(path) == Some(true)));
+    let moved = [&original, &alias, &sidecar];
+
+    s.trash = Arc::new(RetargetOnMove { bin: bin(&dir), link: dir.at("retargeted"), to: dir.at("other") });
+    s.redo_step().unwrap();
+
+    for path in moved {
+        assert!(!exists(path), "{path}");
+        assert_eq!(s.media.availability.exists(path), None, "{path}");
+    }
+    assert_eq!(std::fs::read_to_string(&retargeted).unwrap(), "OTHER");
+    assert_eq!(s.media.availability.exists(&retargeted), Some(true));
+}
+
+#[cfg(unix)]
+#[test]
 fn undo_restores_a_dangling_symlink_without_saying_its_original_or_alias_is_present() {
     let dir = Scratch::new("dangling-undo");
     let target = dir.file("target.jpg", "A");
@@ -1712,12 +1760,55 @@ fn an_owner_added_after_work_can_use_a_chain_of_moved_entries() {
     let alias = dir.at("new.jpg");
     std::os::unix::fs::symlink("link.jpg", &alias).unwrap();
     let keeper = add(&mut s, &alias);
+    s.media.availability.run_in_background(Arc::new(|| {}));
+    assert!(s.media.availability.sweep(vec![alias.clone()]));
+    wait_for("the new owner's path to be found gone", || s.media.availability.is_gone(&alias));
     let r = work.finish(&mut s, C).result.unwrap();
     assert_eq!(r["shared"], 2, "{r}");
     assert_eq!(r["trashed"], 1, "{r}");
     assert!(has(&s, keeper) && exists(&alias) && !exists(&other));
+    assert_eq!(s.media.availability.exists(&alias), Some(true));
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(exists(&other) && in_bin(&dir).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn late_owner_recovery_refreshes_only_paths_that_resolve_to_the_restored_file() {
+    const C: &str = "photo.trashFiles";
+    let dir = Scratch::new("late-owner-retry");
+    let original = dir.file("a.jpg", "A");
+    let replacement = dir.file("other.jpg", "OTHER");
+    let mut s = session(&dir);
+    let id = PhotoId(add(&mut s, &original));
+    let cancel = AtomicBool::new(false);
+    let plan = TrashPlan::new(&s, &[id], C).unwrap();
+    let survey = plan.survey(&cancel, None);
+    let work = plan.work(&s, survey, &HashSet::new(), &cancel, None).unwrap();
+
+    let owners = [dir.at("alias.jpg"), dir.at("retargeted.jpg")];
+    for path in &owners {
+        std::os::unix::fs::symlink("a.jpg", path).unwrap();
+        add(&mut s, path);
+    }
+    s.media.availability.run_in_background(Arc::new(|| {}));
+    assert!(s.media.availability.sweep(owners.to_vec()));
+    wait_for("both owners' paths to be found gone", || owners.iter().all(|path| s.media.availability.is_gone(path)));
+
+    std::fs::write(&original, "IN THE WAY").unwrap();
+    let mut finished = work.finish(&mut s, C);
+    assert_eq!(finished.recovery.pending(), 1);
+    assert!(owners.iter().all(|path| s.media.availability.is_gone(path)));
+    std::fs::remove_file(&original).unwrap();
+    std::fs::remove_file(&owners[1]).unwrap();
+    std::os::unix::fs::symlink(replacement, &owners[1]).unwrap();
+
+    assert!(finished.recovery.retry(&s).is_none());
+    assert_eq!(finished.recovery.pending(), 0);
+    assert_eq!(std::fs::read_to_string(&owners[0]).unwrap(), "A");
+    assert_eq!(s.media.availability.exists(&owners[0]), Some(true));
+    assert_eq!(std::fs::read_to_string(&owners[1]).unwrap(), "OTHER");
+    assert!(s.media.availability.is_gone(&owners[1]));
 }
 
 #[test]
@@ -2050,6 +2141,7 @@ fn redo_leaves_the_sidecar_of_a_replaced_original_until_the_original_can_go() {
     let mut s = session(&dir);
     let id = add(&mut s, &a);
     trash(&mut s, &[id]);
+    s.media.availability.run_in_background(Arc::new(|| {}));
     s.execute("edit.undo", &json!({})).unwrap();
     // another file is at the original's place
     std::fs::rename(&a, &aside).unwrap();
@@ -2057,6 +2149,8 @@ fn redo_leaves_the_sidecar_of_a_replaced_original_until_the_original_can_go() {
     let redone = s.execute("edit.redo", &json!({})).unwrap()["redone"].as_str().unwrap().to_string();
     assert!(redone.contains("2 files could not be moved to the Trash and stay where they were"), "{redone}");
     assert!(exists(&sidecar) && in_bin(&dir).is_empty(), "its sidecar stays with it");
+    assert_eq!(s.media.availability.exists(&a), Some(true));
+    assert_eq!(s.media.availability.exists(&sidecar), Some(true));
     // the original is back as it was: now both go
     s.execute("edit.undo", &json!({})).unwrap();
     std::fs::remove_file(&a).unwrap();
