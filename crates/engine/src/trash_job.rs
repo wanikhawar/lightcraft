@@ -30,7 +30,7 @@ use crate::activity::TaskHandle;
 use crate::cmd::bad;
 use crate::rename::{MoveFs, RealFs};
 use crate::sidecar::{SidecarNaming, sidecar_path};
-use crate::trash::{Bin, BinError, Place, Taken, TrashHere, TrashStep, Trashed, Undone, Whereabouts, list, sidecar_owner_names};
+use crate::trash::{Bin, BinError, Place, RestoreParent, Taken, TrashHere, TrashStep, Trashed, Undone, Whereabouts, list, sidecar_owner_names};
 use crate::{EngineError, Result, Session};
 
 /// Prefer individual probes for small groups of catalog paths or sidecar searches.
@@ -1322,6 +1322,13 @@ impl Restore {
     }
 }
 
+/// Folder links and alternate spellings can name the same destination even while it is empty.
+fn restore_target(file: &Trashed) -> Option<(RestoreParent, String)> {
+    let Whereabouts::At { parent, .. } = &file.now else { return None };
+    let name = file.from.file_name()?.to_string_lossy();
+    Some((parent.clone(), crate::export::fold_key(&name)))
+}
+
 impl TrashRecovery {
     /// Recover files left behind by Undo when its catalog redo is discarded.
     pub(crate) fn from_history(s: &Session, groups: impl IntoIterator<Item = crate::trash::Returned>) -> Self {
@@ -1345,6 +1352,47 @@ impl TrashRecovery {
     pub fn retry(&mut self, s: &Session) -> Option<String> {
         let pending = std::mem::take(&mut self.pending);
         self.restore(s, pending)
+    }
+
+    /// Leave every claimant of an ambiguous path pending, including across history batches.
+    pub(crate) fn retry_all(s: &Session, batches: &mut [Self]) -> Vec<String> {
+        let mut paths = HashMap::new();
+        let mut targets = HashMap::new();
+        for Restore { file, .. } in batches.iter().flat_map(|batch| &batch.pending) {
+            *paths.entry(file.from.clone()).or_insert(0usize) += 1;
+            if let Some(target) = restore_target(file) {
+                *targets.entry(target).or_insert(0usize) += 1;
+            }
+        }
+
+        let mut notes = Vec::new();
+        let mut blocked = 0;
+        let mut first = None;
+        for batch in batches {
+            let pending: Vec<_> = batch
+                .pending
+                .extract_if(.., |Restore { file, .. }| {
+                    if paths.get(&file.from).is_some_and(|&n| n > 1)
+                        || restore_target(file).and_then(|target| targets.get(&target)).is_some_and(|&n| n > 1)
+                    {
+                        blocked += 1;
+                        first.get_or_insert_with(|| file.from.clone());
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .collect();
+            notes.extend(batch.restore(s, pending));
+        }
+        if let Some(path) = first {
+            notes.push(format!(
+                "{} could not be put back from the Trash (multiple pending restores target {})",
+                crate::trash::files(blocked),
+                path.display()
+            ));
+        }
+        notes
     }
 
     fn compensate(&mut self, s: &Session, taken: impl IntoIterator<Item = Taken>) -> Option<String> {

@@ -795,6 +795,71 @@ fn a_commit_keeps_failed_undo_restores_for_a_file_only_retry() {
 }
 
 #[test]
+fn retry_leaves_competing_trash_versions_pending_and_restores_other_files() {
+    let dir = Scratch::new("competing-trash-restores");
+    let photo = dir.file("a.jpg", "OLDER");
+    let other = dir.file("other/a.jpg", "UNRELATED");
+    let mut s = session(&dir);
+    let id = add(&mut s, &photo);
+
+    trash(&mut s, &[id]);
+    std::fs::write(&photo, "IN THE WAY").unwrap();
+    s.undo_step().unwrap();
+    let other_id = add(&mut s, &other);
+    assert_eq!(s.pending_trash_restores(), 1);
+
+    std::fs::write(&photo, "NEWER").unwrap();
+    trash(&mut s, &[id, other_id]);
+    std::fs::write(&photo, "IN THE WAY").unwrap();
+    std::fs::write(&other, "IN THE WAY").unwrap();
+    s.undo_step().unwrap();
+    add(&mut s, &dir.file("b.jpg", "B"));
+    assert_eq!(s.pending_trash_restores(), 3);
+
+    std::fs::remove_file(&photo).unwrap();
+    std::fs::remove_file(&other).unwrap();
+    for _ in 0..2 {
+        let note = s.retry_trash_restores().unwrap();
+        assert!(note.contains("multiple pending restores") && note.contains(photo.as_str()), "{note}");
+        assert_eq!(s.pending_trash_restores(), 2);
+        assert!(!exists(&photo));
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "UNRELATED");
+        let mut versions: Vec<_> = in_bin(&dir).into_iter().map(|name| std::fs::read_to_string(dir.0.join("bin").join(name)).unwrap()).collect();
+        versions.sort();
+        assert_eq!(versions, ["NEWER", "OLDER"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn retry_leaves_competing_targets_through_folder_links_pending() {
+    use crate::trash::{Place, Returned, Trashed};
+
+    let dir = Scratch::new("competing-trash-aliases");
+    let mut s = session(&dir);
+    let photo = dir.file("a.jpg", "OLDER");
+    let folder = dir.0.join("photos");
+    let link = dir.0.join("linked");
+    std::os::unix::fs::symlink(folder, &link).unwrap();
+    let alias = link.join("a.jpg");
+
+    let older = Trashed::take(Path::new(&photo), s.trash.as_ref()).unwrap();
+    std::fs::write(&alias, "NEWER").unwrap();
+    let newer = Trashed::take(&alias, s.trash.as_ref()).unwrap();
+    s.retain_trash_restores(vec![
+        Returned { original: Place::Out(older), sidecars: Vec::new(), aliases: Vec::new() },
+        Returned { original: Place::Out(newer), sidecars: Vec::new(), aliases: Vec::new() },
+    ]);
+    let before = in_bin(&dir);
+
+    let note = s.retry_trash_restores().unwrap();
+    assert!(note.contains("multiple pending restores"), "{note}");
+    assert_eq!(s.pending_trash_restores(), 2);
+    assert_eq!(in_bin(&dir), before);
+    assert!(!alias.exists());
+}
+
+#[test]
 fn partial_trash_undo_and_redo_keep_known_locations_for_file_recovery() {
     for redo in [false, true] {
         let dir = Scratch::new("partial-trash-history");

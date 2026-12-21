@@ -56,9 +56,8 @@ pub trait Bin: Send + Sync {
     /// tells (then [`Bin::put_back`] can undo it); `Ok(None)`: in the Trash, somewhere.
     fn trash(&self, path: &Path) -> Result<Option<PathBuf>, BinError>;
 
-    /// Move a trashed file from `at` back to `to`, never replacing what is at `to` now. (Where
-    /// neither the kernel's no-replace rename nor a hard link works, a plain rename after a check
-    /// is used, and a file that appears at `to` in between can be replaced.)
+    /// Move a trashed file from `at` back to `to`, never replacing what is at `to` now.
+    /// If neither an exclusive rename nor a hard link works, leave the file in the Trash.
     fn put_back(&self, at: &Path, to: &Path) -> std::io::Result<()> {
         move_back(at, to)
     }
@@ -129,7 +128,7 @@ fn move_back(at: &Path, to: &Path) -> std::io::Result<()> {
         }
         made.push(dir);
     }
-    let moved = moved.and_then(|()| rename_no_replace(at, to));
+    let moved = moved.and_then(|()| rename_with_fallback(at, to, move_by_link));
     if moved.is_err() {
         // deepest first; a folder something was put in since stays, and so do the ones above it
         for dir in made.into_iter().rev() {
@@ -141,32 +140,27 @@ fn move_back(at: &Path, to: &Path) -> std::io::Result<()> {
     moved
 }
 
-/// Renames `a` to `b`, failing (never replacing) when something is at `b`. On Linux and Apple
-/// systems the kernel does this in one step (`renameat2` with `RENAME_NOREPLACE`, `renameatx_np`
-/// with `RENAME_EXCL`), so nothing that appears at `b` in the meantime is replaced. Where the kernel
-/// or the file system refuses the flag (`EINVAL`, `ENOSYS`, `ENOTSUP`), or the two are on different
-/// disks (`EXDEV`), it is [`crate::rename::MoveFs::rename_no_replace`]: a hard link, which fails on
-/// anything at `b`, and only where links can't be made a plain rename after a check, which a file
-/// appearing at `b` between the two can still be replaced by.
+/// Try the kernel's exclusive rename before trying the caller's fallback.
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-fn rename_no_replace(a: &Path, b: &Path) -> std::io::Result<()> {
+fn rename_with_fallback(a: &Path, b: &Path, fallback: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
     use rustix::io::Errno;
     match rustix::fs::renameat_with(rustix::fs::CWD, a, rustix::fs::CWD, b, rustix::fs::RenameFlags::NOREPLACE) {
         Ok(()) => Ok(()),
-        Err(e) if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::XDEV].contains(&e) => {
-            use crate::rename::MoveFs;
-            crate::rename::RealFs.rename_no_replace(a, b)
-        }
+        Err(e) if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::XDEV].contains(&e) => fallback(a, b),
         Err(e) => Err(e.into()),
     }
 }
 
-/// [`crate::rename::MoveFs::rename_no_replace`] where the kernel has no no-replace rename: a hard
-/// link, and where links can't be made a plain rename after a check.
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-fn rename_no_replace(a: &Path, b: &Path) -> std::io::Result<()> {
-    use crate::rename::MoveFs;
-    crate::rename::RealFs.rename_no_replace(a, b)
+fn rename_with_fallback(a: &Path, b: &Path, fallback: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    fallback(a, b)
+}
+
+/// A hard link acquires the destination name exclusively, even if another writer races the restore.
+fn move_by_link(a: &Path, b: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(a, b)?;
+    // Never unlink the destination on failure. A concurrent writer may have replaced it.
+    std::fs::remove_file(a)
 }
 
 /// A folder is not moved to the Trash, only a file (a link goes as the link): a folder found
@@ -222,7 +216,7 @@ pub enum Whereabouts {
 }
 
 /// Identity of the directory that held the file, following any links in its path.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RestoreParent {
     volume: u64,
     file_id: u64,
@@ -1121,6 +1115,7 @@ pub mod xdg {
     /// Moves `path` into `files` under a name of its own, its note `record` in `info`. The info
     /// file is made first and never replaces one (the specification's way of reserving the name).
     fn move_in(path: &Path, base: &OsStr, files: &Path, info: &Path, record: &str) -> Result<PathBuf, BinError> {
+        use crate::rename::{MoveFs, RealFs};
         use std::hash::BuildHasher;
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
@@ -1136,9 +1131,10 @@ pub mod xdg {
             // (mode 600: the note holds an original path)
             match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&info_file) {
                 Ok(mut f) => {
-                    // (never replacing a file of that name in the Trash, even one that came
-                    // after the note was made)
-                    let moved = f.write_all(record.as_bytes()).and_then(|()| f.sync_all()).and_then(|()| super::rename_no_replace(path, &to));
+                    let moved = f
+                        .write_all(record.as_bytes())
+                        .and_then(|()| f.sync_all())
+                        .and_then(|()| super::rename_with_fallback(path, &to, |from, to| RealFs.rename_no_replace(from, to)));
                     match moved {
                         Ok(()) => return Ok(to),
                         Err(e) => {
@@ -1300,12 +1296,26 @@ mod tests {
         let (a, b) = (dir.0.join("photos/a.jpg"), dir.0.join("photos/b.jpg"));
         std::fs::write(&a, "a").unwrap();
         std::fs::write(&b, "b").unwrap();
-        let e = super::rename_no_replace(&a, &b).unwrap_err();
+        let e = rename_with_fallback(&a, &b, move_by_link).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{e}");
         assert_eq!((std::fs::read_to_string(&a).unwrap(), std::fs::read_to_string(&b).unwrap()), ("a".into(), "b".into()));
         std::fs::remove_file(&b).unwrap();
-        super::rename_no_replace(&a, &b).unwrap();
+        rename_with_fallback(&a, &b, move_by_link).unwrap();
         assert!(!a.exists() && std::fs::read_to_string(&b).unwrap() == "a");
+    }
+
+    #[test]
+    fn the_restore_fallback_leaves_an_entry_it_cannot_link_in_the_trash() {
+        let (dir, _) = scratch("back-no-link");
+        // A directory can be renamed but cannot be hard-linked.
+        let at = dir.0.join("trashed");
+        let to = dir.0.join("photos/restored");
+        std::fs::create_dir(&at).unwrap();
+        std::fs::write(at.join("photo.jpg"), "original").unwrap();
+
+        assert!(move_by_link(&at, &to).is_err());
+        assert_eq!(std::fs::read_to_string(at.join("photo.jpg")).unwrap(), "original");
+        assert!(!to.exists());
     }
 
     /// A new scratch folder (never one that was there) with a `photos` folder in it.

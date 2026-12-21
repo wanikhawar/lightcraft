@@ -1753,7 +1753,7 @@ impl Session {
     /// Returns a message if some files still could not be put back.
     pub fn retry_trash_restores(&mut self) -> Option<String> {
         let mut recovery = std::mem::take(&mut self.pending_trash_restores);
-        let notes: Vec<_> = recovery.iter_mut().filter_map(|batch| batch.retry(self)).collect();
+        let notes = trash_job::TrashRecovery::retry_all(self, &mut recovery);
         recovery.retain(|batch| batch.pending() > 0);
         self.pending_trash_restores = recovery;
         (!notes.is_empty()).then(|| notes.join("; "))
