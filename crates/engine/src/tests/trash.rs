@@ -1660,19 +1660,26 @@ fn erasing_keeps_an_entry_used_by_differently_named_links() {
     let dir = Scratch::new("erase-renamed-links");
     let direct = dir.file("nas/direct.jpg", "D");
     let final_hop = dir.file("nas/target.jpg", "T");
+    std::fs::create_dir_all(dir.at("other/real")).unwrap();
+    std::os::unix::fs::symlink("other/real", dir.at("alias")).unwrap();
     std::os::unix::fs::symlink("direct.jpg", dir.at("nas/near.jpg")).unwrap();
     std::os::unix::fs::symlink("target.jpg", dir.at("nas/intermediate.jpg")).unwrap();
-    std::os::unix::fs::symlink("nas/intermediate.jpg", dir.at("far.jpg")).unwrap();
+    let far = dir.at("alias/far.jpg");
+    std::os::unix::fs::symlink("../../nas/intermediate.jpg", &far).unwrap();
     let mut s = session(&dir);
     let ids = [add(&mut s, &direct), add(&mut s, &final_hop)];
-    let keepers = [add(&mut s, &dir.at("nas/near.jpg")), add(&mut s, &dir.at("far.jpg"))];
+    let keepers = [add(&mut s, &dir.at("nas/near.jpg")), add(&mut s, &far)];
+    for i in 0..10 {
+        let ordinary = dir.file(&format!("alias/unrelated-{i}.jpg"), "U");
+        add(&mut s, &ordinary);
+    }
 
     let r = try_erasing(&mut s, &ids).unwrap();
     assert_eq!(r["shared"], 2, "{r}");
     assert_eq!(r["erased"], 0, "{r}");
     assert!(ids.iter().all(|id| !has(&s, *id)));
     assert!(keepers.iter().all(|id| has(&s, *id)));
-    assert!(exists(&dir.at("nas/near.jpg")) && exists(&dir.at("far.jpg")));
+    assert!(exists(&dir.at("nas/near.jpg")) && exists(&far));
 }
 
 #[cfg(unix)]

@@ -18,7 +18,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,8 +33,7 @@ use crate::sidecar::{SidecarNaming, sidecar_path};
 use crate::trash::{Bin, BinError, Place, Taken, TrashHere, TrashStep, Trashed, Undone, Whereabouts, list, sidecar_owner_names};
 use crate::{EngineError, Result, Session};
 
-/// Below this threshold, probe first to avoid listing folders without sidecars. A match
-/// still needs a listing for its exact spelling and to check for other owners.
+/// Prefer individual probes for small groups of catalog paths or sidecar searches.
 const LIST_FOLDER_AT: usize = 8;
 
 /// What a panic in the work is reported as.
@@ -318,7 +317,16 @@ impl TrashPlan {
                 entries.insert((disk.canonical.clone(), name));
             }
         }
-        let entry_owners = EntryOwners::new(catalog_paths(&s.catalog), &entries, &HashMap::new(), cancel);
+        let indexing = if entries.is_empty() { 0 } else { s.catalog.len() as u64 };
+        let total = indexing + named.len() as u64;
+        if let Some(r) = row {
+            r.progress(0, total);
+        }
+        let entry_owners = EntryOwners::new(catalog_paths(&s.catalog), &entries, &HashMap::new(), cancel, |done| {
+            if let Some(r) = row {
+                r.progress(done, total);
+            }
+        });
         let order = entry_owners.move_order(&named, &real_folders, cancel);
         let mut w = Worker {
             bin: bin.as_ref(),
@@ -348,7 +356,6 @@ impl TrashPlan {
             failed: Vec::new(),
             stopped: 0,
         };
-        let total = named.len() as u64;
         for (i, p) in order.iter().copied().enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 for q in order[i..].iter().copied() {
@@ -368,7 +375,7 @@ impl TrashPlan {
                 w.stay(p);
             }
             if let Some(r) = row {
-                r.progress(i as u64 + 1, total);
+                r.progress(indexing + i as u64 + 1, total);
             }
         }
         // the sidecars of the files that went to the Trash follow them there: those that are
@@ -811,55 +818,116 @@ impl EntryOwner {
     }
 }
 
+/// Whether each exact name is a link, when the directory listing can tell. For sparse folders
+/// or unconfirmed names (including alternate spellings), the caller probes the path.
+fn listed_links<'a>(folder: &Path, paths: &[(PhotoId, &'a OsStr)], cancel: &AtomicBool) -> HashMap<&'a OsStr, bool> {
+    let mut links = HashMap::new();
+    if paths.len() < LIST_FOLDER_AT || cancel.load(Ordering::Relaxed) {
+        return links;
+    }
+    let Ok(entries) = std::fs::read_dir(folder) else { return links };
+    let mut pending: HashSet<_> = paths.iter().map(|(_, name)| *name).collect();
+    // A few catalog photos in a very large directory are cheaper to probe individually.
+    for entry in entries.take(pending.len().saturating_mul(4)) {
+        if cancel.load(Ordering::Relaxed) || pending.is_empty() {
+            break;
+        }
+        let Ok(entry) = entry else { continue };
+        if let Some(name) = pending.take(entry.file_name().as_os_str())
+            && let Ok(kind) = entry.file_type()
+        {
+            links.insert(name, kind.is_symlink());
+        }
+    }
+    links
+}
+
 impl EntryOwners {
-    fn new<'a>(paths: impl Iterator<Item = (PhotoId, &'a str)>, wanted: &HashSet<EntryKey>, moved_links: &MovedLinks, cancel: &AtomicBool) -> Self {
+    fn new<'a>(
+        paths: impl Iterator<Item = (PhotoId, &'a str)>,
+        wanted: &HashSet<EntryKey>,
+        moved_links: &MovedLinks,
+        cancel: &AtomicBool,
+        mut progress: impl FnMut(u64),
+    ) -> Self {
         let mut owners = Self::default();
         if wanted.is_empty() {
             return owners;
         }
-        let mut folders = HashMap::new();
+        let names: HashSet<_> = wanted.iter().chain(moved_links.keys()).map(|(_, name)| name.as_str()).collect();
+        let mut by_folder = HashMap::<_, Vec<_>>::new();
         for (id, path) in paths {
             if cancel.load(Ordering::Relaxed) {
-                break;
+                return owners;
             }
-            let mut at = PathBuf::from(path);
-            let mut followed = HashSet::new();
-            while let (Some(parent), Some(name)) = (at.parent(), at.file_name()) {
-                let resolved = folders.entry(parent.to_path_buf()).or_insert_with(|| std::fs::canonicalize(parent).ok());
-                let Some(folder) = resolved else { break };
-                let entry = folder.join(name);
-                if followed.contains(&entry) || cancel.load(Ordering::Relaxed) {
-                    break;
+            let path = Path::new(path);
+            if let (Some(folder), Some(name)) = (path.parent(), path.file_name()) {
+                by_folder.entry(folder).or_default().push((id, name));
+            }
+        }
+        let mut folders = HashMap::new();
+        let mut done = 0;
+        for (folder, paths) in by_folder {
+            let links = listed_links(folder, &paths, cancel);
+            for (id, name) in paths {
+                if cancel.load(Ordering::Relaxed) {
+                    return owners;
                 }
-                let key = (folder.clone(), name.to_string_lossy().to_lowercase());
-                if wanted.contains(&key) {
-                    owners.entries.entry(key.clone()).or_default().push(EntryOwner {
-                        id,
-                        name: name.to_os_string(),
-                        through_link: !followed.is_empty(),
-                    });
+                if names.contains(name.to_string_lossy().to_lowercase().as_str())
+                    || links.get(name).copied().unwrap_or_else(|| std::fs::read_link(folder.join(name)).is_ok())
+                {
+                    owners.add_path(id, folder.join(name), wanted, moved_links, cancel, &mut folders);
                 }
-                // Resolve each link's parent before interpreting its target, including relative targets.
-                let to = match std::fs::read_link(&entry) {
-                    Ok(to) => Some(to),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => moved_links.get(&key).and_then(|links| {
-                        links
-                            .iter()
-                            .find(|(path, _)| *path == entry)
-                            .or(match links.as_slice() {
-                                [link] => Some(link),
-                                _ => None,
-                            })
-                            .map(|(_, to)| to.clone())
-                    }),
-                    Err(_) => None,
-                };
-                let Some(to) = to else { break };
-                followed.insert(entry);
-                at = folder.join(to);
+                done += 1;
+                progress(done);
             }
         }
         owners
+    }
+
+    fn add_path(
+        &mut self,
+        id: PhotoId,
+        mut at: PathBuf,
+        wanted: &HashSet<EntryKey>,
+        moved_links: &MovedLinks,
+        cancel: &AtomicBool,
+        folders: &mut HashMap<PathBuf, Option<PathBuf>>,
+    ) {
+        let mut followed = HashSet::new();
+        while let (Some(parent), Some(name)) = (at.parent(), at.file_name()) {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let resolved = folders.entry(parent.to_path_buf()).or_insert_with(|| std::fs::canonicalize(parent).ok());
+            let Some(folder) = resolved else { break };
+            let entry = folder.join(name);
+            if followed.contains(&entry) {
+                break;
+            }
+            let key = (folder.clone(), name.to_string_lossy().to_lowercase());
+            if wanted.contains(&key) {
+                self.entries.entry(key.clone()).or_default().push(EntryOwner { id, name: name.to_os_string(), through_link: !followed.is_empty() });
+            }
+            // Resolve each link's parent before interpreting its target, including relative targets.
+            let to = match std::fs::read_link(&entry) {
+                Ok(to) => Some(to),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => moved_links.get(&key).and_then(|links| {
+                    links
+                        .iter()
+                        .find(|(path, _)| *path == entry)
+                        .or(match links.as_slice() {
+                            [link] => Some(link),
+                            _ => None,
+                        })
+                        .map(|(_, to)| to.clone())
+                }),
+                Err(_) => None,
+            };
+            let Some(to) = to else { break };
+            followed.insert(entry);
+            at = folder.join(to);
+        }
     }
 
     fn key(entry: &Path) -> Option<EntryKey> {
@@ -1140,7 +1208,7 @@ impl<'a> NewOwners<'a> {
             .filter_map(|g| EntryOwners::key(&real_entry(real_folders, &g.original.from)?))
             .collect();
         // Completing already-started moves or putting them back is required even after a stop.
-        let originals = EntryOwners::new(paths.iter().map(|(&id, &path)| (id, path)), &wanted, moved_links, &AtomicBool::new(false));
+        let originals = EntryOwners::new(paths.iter().map(|(&id, &path)| (id, path)), &wanted, moved_links, &AtomicBool::new(false), |_| {});
         let mut beside = Kept::default();
         let mut folders = HashMap::new();
         for &path in paths.values() {
