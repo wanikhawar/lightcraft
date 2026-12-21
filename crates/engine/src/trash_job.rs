@@ -134,7 +134,7 @@ impl Survey {
         self.folders.get(folder).map_or(TrashHere::Unknown, |f| f.trash)
     }
 
-    /// The photos whose files can be offered for explicit erase consent.
+    /// Existing files without a staying owner at the same path. Work rechecks aliases and links.
     pub fn no_trash_ids(&self) -> impl Iterator<Item = PhotoId> + '_ {
         self.candidates.keys().copied()
     }
