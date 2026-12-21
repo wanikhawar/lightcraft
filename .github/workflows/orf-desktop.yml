@@ -1,0 +1,23 @@
+name: Desktop ORF manual check
+on:
+  push:
+    branches: [scratch/orf-desktop-3db608fd04]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y libxkbcommon-dev libwayland-dev nasm
+      - run: cargo build --locked -p lightcraft --bin lightcraft --config 'profile.dev.package."*".opt-level=0'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop
+          path: target/debug/lightcraft
+          retention-days: 1
