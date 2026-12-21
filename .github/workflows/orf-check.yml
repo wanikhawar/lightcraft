@@ -20,7 +20,9 @@ jobs:
               let raw = decode(&std::fs::read("sample.ORF")?)?;
               let RawData::U16(samples) = &raw.data else { return Err("expected sensor data".into()) };
               let bytes: Vec<_> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
-              println!("sensor {}x{} {:x}", raw.width, raw.height, Sha256::digest(bytes));
+              print!("sensor {}x{} ", raw.width, raw.height);
+              for byte in Sha256::digest(bytes) { print!("{byte:02x}"); }
+              println!();
               let rgb = raw.develop(Method::Ahd)?;
               println!("developed {}x{}", rgb.width, rgb.height);
               let mut ppm = format!("P6\n{} {}\n255\n", rgb.width, rgb.height).into_bytes();
