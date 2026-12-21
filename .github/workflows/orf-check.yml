@@ -1,0 +1,39 @@
+name: ORF manual check
+on:
+  push:
+    branches: [scratch/orf-3db608fd04]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir -p crates/raw/examples
+          cat >crates/raw/examples/orf_check.rs <<'RS'
+          use lightcraft_raw::{decode, Method, RawData};
+          use sha2::{Digest, Sha256};
+          fn main() -> Result<(), Box<dyn std::error::Error>> {
+              let raw = decode(&std::fs::read("sample.ORF")?)?;
+              let RawData::U16(samples) = &raw.data else { return Err("expected sensor data".into()) };
+              let bytes: Vec<_> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+              println!("sensor {}x{} {:x}", raw.width, raw.height, Sha256::digest(bytes));
+              let rgb = raw.develop(Method::Ahd)?;
+              println!("developed {}x{}", rgb.width, rgb.height);
+              let mut ppm = format!("P6\n{} {}\n255\n", rgb.width, rgb.height).into_bytes();
+              for v in rgb.data.iter().flatten() {
+                  ppm.push((v.clamp(0., 1.).sqrt() * 255.) as u8);
+              }
+              std::fs::write("check.ppm", ppm)?;
+              Ok(())
+          }
+          RS
+          cargo build --locked -p lightcraft-raw --example orf_check --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.debug=0'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orf-check
+          path: target/debug/examples/orf_check
+          retention-days: 1
