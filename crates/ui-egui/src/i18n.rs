@@ -519,7 +519,7 @@ pub fn missing_look_text(missing: &lightcraft_engine::camera_looks::MissingLook)
     let name = tr(&missing.look.name);
     if missing.smart_preview {
         tr_format!(
-            "The profile “{name}” needs the original file, which is offline: its smart preview was made by an older version and can't render it. Reconnect the original or choose another profile.",
+            "The profile “{name}” can't be rendered from this smart preview. Reconnect the offline original or choose another profile.",
             name = name
         )
     } else {

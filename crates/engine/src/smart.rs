@@ -59,6 +59,8 @@ pub struct PreviewPath {
     raw: Option<bool>,
     // A content-only sensor ORF cannot identify which withdrawn decoder wrote its pixels.
     legacy_sensor_orf: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    revisions: Option<availability::Revisions>,
 }
 
 impl PreviewPath {
@@ -69,7 +71,21 @@ impl PreviewPath {
             shard(dir, &format!("{:032x}.lcsp", h.0))
         });
         let legacy_sensor_orf = raw == Some(true) && p.format.eq_ignore_ascii_case("ORF");
-        Self { dir: dir.to_path_buf(), current: sharded_file_path(dir, p), previous, raw, legacy_sensor_orf }
+        Self {
+            dir: dir.to_path_buf(),
+            current: sharded_file_path(dir, p),
+            previous,
+            raw,
+            legacy_sensor_orf,
+            #[cfg(not(target_arch = "wasm32"))]
+            revisions: None,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn tracked(mut self, availability: &Availability) -> Self {
+        self.revisions = Some(availability.revisions.clone());
+        self
     }
 
     /// Current and content-only legacy identities, including files retained only for recovery.
@@ -165,7 +181,10 @@ impl PreviewPath {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn load(&self) -> Result<crate::media::DecodedSource, String> {
-        self.load_with_path().map(|(_, source)| source)
+        let revision = self.revisions.as_ref().map(|a| a.revision(&self.current));
+        let (_, mut source) = self.load_with_path()?;
+        source.proxy_revision = revision;
+        Ok(source)
     }
 
     /// Framing alone cannot establish that the JPEG decodes or the facts match its consumer.
@@ -1030,6 +1049,7 @@ pub fn load(path: &Path) -> Result<crate::media::DecodedSource, String> {
         outliers: false,
         lens: None,
         from_proxy: true,
+        proxy_revision: None,
         reduced: false,
     })
 }

@@ -252,6 +252,7 @@ impl MediaCache {
                 e.1.clone()
             }),
         }
+        .filter(DecodedSource::current)
     }
 
     /// The facts of photo `id`'s cached sources: the decoder's when one has them, else `header`
@@ -265,7 +266,7 @@ impl MediaCache {
                 .into_iter()
                 .chain(self.previews.iter().filter(|e| e.0 == id).map(|e| &e.1))
                 .chain(self.full.iter().filter(|e| e.0 == id).map(|e| &e.1))
-                .filter(|s| s.camera_profile.as_deref() == profile && s.fits_lens(lens))
+                .filter(|s| s.current() && s.camera_profile.as_deref() == profile && s.fits_lens(lens))
         };
         match cached().find(|s| s.info.is_some()).or_else(|| cached().next()) {
             Some(s) => s.info_or(header),
@@ -279,10 +280,11 @@ impl MediaCache {
         let s = self
             .full
             .iter()
-            .find(|e| e.0 == id)
+            .filter(|e| e.0 == id)
             .map(|e| &e.1)
-            .or_else(|| self.previews.iter().find(|e| e.0 == id).map(|e| &e.1))
-            .or_else(|| self.thumbs.peek(&id))?;
+            .chain(self.previews.iter().filter(|e| e.0 == id).map(|e| &e.1))
+            .chain(self.thumbs.peek(&id))
+            .find(|s| s.current())?;
         Some((s.info_or(header), s.from_proxy))
     }
 
@@ -344,6 +346,9 @@ impl MediaCache {
     }
 
     pub(crate) fn insert_source(&mut self, id: PhotoId, level: SourceLevel, img: DecodedSource) {
+        if !img.current() {
+            return;
+        }
         let tick = lightcraft_preview::next_tick();
         match level {
             SourceLevel::Thumb => {
@@ -397,9 +402,9 @@ impl MediaCache {
     /// Whether the decoded source of `id` at `level` is held.
     pub fn has_source(&self, id: PhotoId, level: SourceLevel) -> bool {
         match level {
-            SourceLevel::Thumb => self.thumbs.contains(&id),
-            SourceLevel::Preview => self.previews.iter().any(|e| e.0 == id),
-            SourceLevel::Full => self.full.iter().any(|e| e.0 == id),
+            SourceLevel::Thumb => self.thumbs.peek(&id).is_some_and(DecodedSource::current),
+            SourceLevel::Preview => self.previews.iter().any(|e| e.0 == id && e.1.current()),
+            SourceLevel::Full => self.full.iter().any(|e| e.0 == id && e.1.current()),
         }
     }
 
@@ -464,7 +469,7 @@ impl MediaCache {
     }
 
     /// Is photo `p`'s original known to be missing (cached answer only)?
-    fn original_offline(&self, p: &Photo) -> bool {
+    pub(super) fn original_offline(&self, p: &Photo) -> bool {
         matches!(&p.source, Source::File { path } if self.availability.is_offline(path))
     }
 
@@ -472,7 +477,10 @@ impl MediaCache {
     /// denoised picture is not: its pair loader decodes plainly, and asking for the other decode would miss the cache on
     /// every render (its look undoes the profile's table approximately instead).
     pub(super) fn for_look(&self, p: &Photo) -> bool {
-        self.look_loader.is_some() && lightcraft_pipeline::looks::is_look_profile(&p.develop.profile.id) && self.denoise.get(p.id).is_none()
+        self.look_loader.is_some()
+            && p.develop.profile.amount > 0.0
+            && lightcraft_pipeline::looks::is_look_profile(&p.develop.profile.id)
+            && self.denoise.get(p.id).is_none()
     }
 
     /// Whether the decoded source `s` of photo `p` was decoded the way the photo needs, for a measured look or not. A smart
@@ -550,7 +558,7 @@ impl MediaCache {
         // be offline is tried first and its smart preview is the render worker's fallback.
         #[cfg(not(target_arch = "wasm32"))]
         if let (Source::File { path }, Some(dir)) = (&p.source, &self.smart_dir) {
-            let sp = crate::smart::PreviewPath::new(dir, p);
+            let sp = crate::smart::PreviewPath::new(dir, p).tracked(&self.smart_availability);
             // Jobs for an entire selection can queue at once. Check only the route here and
             // decode the pixels on the worker after the rendered-cache lookup.
             if self.availability.is_offline(path) {

@@ -10,7 +10,7 @@
 //! map reach the look as they would reach the camera. A photo whose profile is a look is decoded with the starting
 //! colour's matrix alone, its channels kept below 0 (a saturated camera colour can lie outside Rec.2020), which undoes
 //! exactly; the hue/saturation table a camera profile adds can map two camera colours to one (the bundled X-T4 profile
-//! does, in yellow greens), so the table and the clip at 0 are left to this stage ([`deferred`]).
+//! does, in yellow greens), so the table is left to this stage ([`deferred`]).
 //! A look rendered from a photo decoded with its table (the profile browser's previews, a photo with an AI-denoised
 //! picture, and every photo in a build without a separate decode for looks, such as the web build) undoes the table
 //! approximately.
@@ -214,7 +214,7 @@ pub fn for_model(model: &str) -> Vec<Arc<Look>> {
 }
 
 /// How a raw's decoded pixels relate to its white-balanced camera RGB, recorded by the decoder for a camera that
-/// has measured looks: decoded = `hue_sat`(`matrix` · camera RGB) clipped at 0, or `matrix` · camera RGB when the
+/// has measured looks: decoded = `hue_sat`(`matrix` · camera RGB), or `matrix` · camera RGB when the
 /// photo was decoded for a look ([`deferred`](Self::deferred)). Camera RGB here is white-balanced with the as-shot multipliers (green 1) and scaled
 /// so 1 is the sensor's full range, as the looks were measured.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -226,7 +226,7 @@ pub struct CameraRgb {
     /// The hue/saturation table of the starting colour, applied after `matrix` ([`HueSat`]).
     pub hue_sat: Option<Arc<HsvTable>>,
     /// The photo was decoded for a look: the decode left `hue_sat` out and kept channels below 0. A look undoes
-    /// `matrix` alone; the finishing stage applies the table and the clip to a render without one ([`Starting`]).
+    /// `matrix` alone; the finishing stage applies the table to a render without one ([`Starting`]).
     pub deferred: bool,
     /// The gain the camera applies to this raw before its look: 2 for a DR200 raw, which it exposed a stop darker
     /// and brightens back, 1 for DR100.
@@ -255,14 +255,16 @@ impl CameraRgb {
                 && entries == Some(t.data.len())
                 && t.data.iter().flatten().all(|v| v.is_finite())
         };
-        self.matrix.iter().flatten().all(|v| v.is_finite()) && self.hue_sat.as_deref().is_none_or(table)
+        self.matrix.iter().flatten().all(|v| v.is_finite()) && self.hue_sat.as_deref().is_none_or(table) && self.inverse().is_some()
     }
 
-    /// `img`, decoded for a look, as the plain decode of the photo has it: the table applied and channels clipped at 0.
+    /// `img`, decoded for a look, as the plain decode of the photo has it: the table applied with signed channels.
     /// Any other picture is left as it is.
     pub fn apply_starting_colour(&self, img: &mut lightcraft_raster::Rgb32f) {
-        if let Some(starting) = Starting::new(self, None) {
-            img.map_in_place(|p| starting.apply(p));
+        if self.deferred
+            && let Some(table) = self.hue_sat.as_deref().and_then(HueSat::new)
+        {
+            img.map_in_place(|p| table.apply(p));
         }
     }
 
@@ -278,7 +280,8 @@ impl CameraRgb {
             Some(t) if !self.deferred => Some(HueSat::new(t)?),
             _ => None,
         };
-        Some(Inverse { from: Mat3(inv.0.map(|r| r.map(|v| v * exposure))).to_f32(), hue_sat })
+        let from = Mat3(inv.0.map(|r| r.map(|v| v * exposure))).to_f32();
+        from.iter().flatten().all(|v| v.is_finite()).then_some(Inverse { from, hue_sat })
     }
 }
 
@@ -336,7 +339,7 @@ impl Rebalance {
     }
 }
 
-/// What a decode for a look left out of the starting colour: its hue/saturation table and the clip at 0. A render of
+/// What a decode for a look left out of the starting colour: its hue/saturation table. A render of
 /// such a source without a look applies them, and so does the starting side of a look at an amount other than 100 %.
 pub struct Starting<'a> {
     table: Option<HueSat<'a>>,
@@ -352,8 +355,8 @@ impl<'a> Starting<'a> {
     /// White-balanced pixel `c` (before exposure) as the plain decode has it at the same white balance.
     #[inline]
     pub fn apply(&self, c: [f32; 3]) -> [f32; 3] {
-        let clip = |c: [f32; 3]| c.map(|v| v.max(0.0));
-        clip(Rebalance::before(self.wb.as_ref(), c, |c| clip(self.table.as_ref().map_or(c, |t| t.apply(c)))))
+        // Like the plain path, keep the signed matrix output through white balance.
+        Rebalance::before(self.wb.as_ref(), c, |c| self.table.as_ref().map_or(c, |t| t.apply(c))).map(|v| v.max(0.0))
     }
 }
 
@@ -383,6 +386,9 @@ pub struct LookParams {
 impl LookParams {
     /// The look `s` asks for, when the source can render it: a registered look for the source's camera.
     pub fn new(s: &DevelopSettings, info: &crate::SourceInfo) -> Option<LookParams> {
+        if s.profile.amount <= 0.0 {
+            return None;
+        }
         let look = get(&s.profile.id)?;
         let camera = info.camera_rgb.clone().filter(|c| info.raw && look.fits(&c.model))?;
         let l = &s.light;
@@ -572,7 +578,7 @@ mod tests {
             let decoded = hue_sat.apply(lin);
             let peak = decoded.iter().fold(0.0f32, |m, v| m.max(*v));
             if lin.iter().chain(&decoded).any(|v| *v < 0.02 * peak) {
-                continue; // at the edge of the gamut, where the decode clips a channel at 0
+                continue; // at the edge of the gamut, where the table may lose colour information
             }
             let again = hue_sat.apply(mul(&matrix, approximate.camera_rgb(decoded).map(|v| v / 2.0)));
             residuals.push((0..3).map(|k| (again[k] - decoded[k]).abs()).fold(0.0f32, f32::max) / peak);
@@ -706,7 +712,7 @@ mod tests {
         let plain = picture();
         let mut with_table = plain.clone();
         for p in &mut with_table.data {
-            *p = hue_sat.apply(*p).map(|v| v.max(0.0));
+            *p = hue_sat.apply(*p);
         }
         let decoded = |deferred| raw_info(Some(CameraRgb { hue_sat: Some(table.clone()), deferred, ..camera("X-T4") }));
         let mut s = settings("lc.color", 100.0);
@@ -845,7 +851,7 @@ mod tests {
         let table = Arc::new(HsvTable { hue_divisions: 4, sat_divisions: 3, val_divisions: 2, data, srgb_value: true });
         let (decoded, facts) = decoded_for_a_look(&camera_picture(), Some(table.clone()));
         let hue_sat = HueSat::new(&table).unwrap();
-        let plain = decoded.map(|c| hue_sat.apply(c).map(|v| v.max(0.0)));
+        let plain = decoded.map(|c| hue_sat.apply(c));
         let plain_info = raw_info(Some(CameraRgb { deferred: false, ..facts.clone() }));
         let look_info = raw_info(Some(facts));
         register(look_of("look:test/start", |_| [0.5; 3]));

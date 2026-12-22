@@ -842,6 +842,11 @@ impl Session {
     /// `develop.merge`) is refused with this.
     pub fn profile_misfit(&self, id: &str, photo: lightcraft_catalog::PhotoId) -> Option<String> {
         if self.profile_fits_photo(id, photo) {
+            if let Some(look) = crate::camera_looks::find(id)
+                && self.proxy_blocks_look(photo, look)
+            {
+                return Some(crate::camera_looks::MissingLook { look, smart_preview: true }.to_string());
+            }
             return None;
         }
         if let Some(look) = crate::camera_looks::find(id) {
@@ -877,7 +882,7 @@ impl Session {
                 }
                 if let Some(look) = crate::camera_looks::find(id) {
                     return photo
-                        .filter(|&photo| self.profile_fits_photo(id, photo))
+                        .filter(|&photo| self.profile_misfit(id, photo).is_none())
                         .map(|_| (look.id.clone(), look.name.clone(), look.group.clone()));
                 }
                 imported.iter().find(|p| &p.0 == id).cloned()
@@ -914,7 +919,7 @@ impl Session {
         };
         let lut_item = |id: &str| imported.iter().find(|p| p.0 == id).map(imported_item);
         // the measured camera looks the active photo renders (`camera_looks`); none without one
-        let here = self.menu_photo().and_then(|a| self.catalog.photo(a)).map(|p| crate::camera_looks::for_photo(p)).unwrap_or_default();
+        let here = self.menu_photo().map(|id| self.offered_camera_looks(id)).unwrap_or_default();
         let look_item = |id: &str| {
             here.iter().find(|l| l.id == id).map(|l| {
                 json!({

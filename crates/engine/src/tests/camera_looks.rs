@@ -146,6 +146,33 @@ fn a_photo_with_a_look_is_not_converted_to_dng() {
     }
 }
 
+#[test]
+fn history_cannot_restore_a_raf_look_after_conversion() {
+    let mut s = Session::new();
+    let id = PhotoId(1);
+    s.catalog.apply(Op::AddPhoto { photo: Box::new(photo(1, "a.RAF", "RAF")) }).unwrap();
+    s.execute("library.select", &json!({"ids": [1]})).unwrap();
+    s.execute("develop.profile", &json!({"id": VELVIA})).unwrap();
+    let step = s.catalog.photo(id).unwrap().history_index().unwrap();
+    s.execute("develop.profile", &json!({"id": "lc.color"})).unwrap();
+    s.catalog
+        .apply(Op::Relink {
+            id,
+            file_name: "a.dng".into(),
+            source: Source::File { path: "a.dng".into() },
+            format: Some("DNG".into()),
+            kind: Some(MediaKind::Raw),
+        })
+        .unwrap();
+    let before = s.catalog.photo(id).unwrap().history_index();
+    let err = s.execute("history.restore", &json!({"index": step})).unwrap_err();
+    assert!(err.to_string().contains("DNG"), "{err}");
+    assert!(s.execute("history.previous", &json!({})).is_err());
+    let p = s.catalog.photo(id).unwrap();
+    assert_eq!(p.history_index(), before);
+    assert_eq!(p.develop.profile.id, "lc.color");
+}
+
 /// The camera colour a decoder records for an X-T4 raw (our own matrix, close to the camera's; a table that turns hues),
 /// and a picture of rising greys and colours, some outside Rec.2020, as the decode for a look has it.
 fn x_t4_raw() -> (Rgb32f, SourceInfo) {
@@ -219,6 +246,19 @@ fn png_export() -> ExportOptions {
     ExportOptions { format: ExportFormat::Png, ..Default::default() }
 }
 
+#[test]
+fn zero_amount_uses_the_same_signed_decode_as_color() {
+    let (mut s, id, src, lib) = library_with_a_look("zero");
+    s.execute("develop.profile", &json!({"id": VELVIA, "amount": 0.0})).unwrap();
+    s.execute("develop.merge", &json!({"settings": {"wb": {"mode": "custom", "temp": 4300.0, "tint": 10.0}}})).unwrap();
+    let zero = s.render_now(id, 96, 64).unwrap().image;
+    s.execute("develop.profile", &json!({"id": "lc.color", "amount": 100.0})).unwrap();
+    let plain = s.render_now(id, 96, 64).unwrap().image;
+    assert_eq!(zero.data, plain.data);
+    let _ = std::fs::remove_dir_all(src);
+    let _ = std::fs::remove_dir_all(lib);
+}
+
 /// With the original offline, a photo with a look is shown and exported with it, from its smart preview.
 #[test]
 fn a_look_renders_and_exports_from_a_smart_preview() {
@@ -286,6 +326,56 @@ fn an_older_smart_preview_never_drops_a_look_silently() {
     assert!(export_photo(&mut s, id, &png_export(), 1).is_ok());
     let _ = std::fs::remove_dir_all(&src);
     let _ = std::fs::remove_dir_all(&lib);
+}
+
+#[test]
+fn a_singular_preview_matrix_cannot_silently_drop_a_look() {
+    let (mut s, id, src, lib) = library_with_a_look("singular");
+    let (plain, mut info) = x_t4_raw_plain();
+    Arc::make_mut(info.camera_rgb.as_mut().unwrap()).matrix = [[0.0; 3]; 3];
+    let bytes = crate::smart::encode(&plain, Some(&info)).unwrap();
+    assert!(crate::smart::decode(&bytes).unwrap().2.unwrap().camera_rgb.is_none());
+    std::fs::write(proxy_path(&s, id), bytes).unwrap();
+    std::fs::rename(&src, src.with_extension("offline")).unwrap();
+    forget(&mut s, id);
+    let error = export_photo(&mut s, id, &png_export(), 1).map(|_| ()).unwrap_err();
+    assert!(error.contains("Vivid"), "{error}");
+    let _ = std::fs::remove_dir_all(src.with_extension("offline"));
+    let _ = std::fs::remove_dir_all(lib);
+}
+
+#[test]
+fn rebuilding_a_legacy_preview_restores_the_picker_and_offline_export() {
+    let (mut s, id, src, lib) = library_with_a_look("rebuild");
+    s.execute("profile.favorite", &json!({"id": VELVIA, "favorite": true})).unwrap();
+    let (plain, info) = x_t4_raw_plain();
+    let mut bytes = crate::smart::encode(&plain, Some(&SourceInfo { camera_rgb: None, ..info })).unwrap();
+    let key = b"\"enc\":";
+    let i = bytes.windows(key.len()).position(|w| w == key).unwrap() + key.len();
+    bytes[i] = b'4';
+    std::fs::write(proxy_path(&s, id), bytes).unwrap();
+    let offline = src.with_extension("offline");
+    std::fs::rename(&src, &offline).unwrap();
+    forget(&mut s, id);
+    s.render_now(id, 96, 64).unwrap();
+    assert!(s.missing_look(id).is_some());
+    assert!(s.offered_camera_looks(id).is_empty());
+    assert!(!s.execute("profiles.menu", &json!({})).unwrap().to_string().contains(VELVIA));
+    assert!(s.offered_shortcuts(&s.profile_favorites).is_empty());
+    let err = s.execute("develop.profile", &json!({"id": "look:x-t4/provia"})).unwrap_err();
+    assert!(err.to_string().contains("offline"), "{err}");
+    assert_eq!(s.catalog.photo(id).unwrap().develop.profile.id, VELVIA);
+    std::fs::rename(&offline, &src).unwrap();
+    let result = s.execute("library.smartPreviews", &json!({})).unwrap();
+    assert_eq!(result["refreshed"], 1, "{result}");
+    std::fs::rename(&src, &offline).unwrap();
+    assert!(!s.offered_camera_looks(id).is_empty());
+    assert!(export_photo(&mut s, id, &png_export(), 1).is_ok());
+    s.render_now(id, 96, 64).unwrap();
+    assert!(s.missing_look(id).is_none());
+    assert!(s.execute("profiles.menu", &json!({})).unwrap().to_string().contains(VELVIA));
+    let _ = std::fs::remove_dir_all(offline);
+    let _ = std::fs::remove_dir_all(lib);
 }
 
 /// A smart preview holds the plain decode whatever the photo's profile was when it was built, so every profile and

@@ -195,8 +195,7 @@ pub(super) fn profile_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Devel
             crate::widgets::register_response(format!("profileMenu:groupMenu:{g}"), row.inner.response.rect, &row.inner.response);
         }
     }
-    let looks =
-        app.session.active().and_then(|id| app.session.catalog.photo(id)).map(|p| lightcraft_engine::camera_looks::for_photo(p)).unwrap_or_default();
+    let looks = app.session.active().map(|id| app.session.offered_camera_looks(id)).unwrap_or_default();
     if let Some(first) = looks.first() {
         let g = first.group.as_str();
         let row = ui.push_id(("profile-look-group", g), |ui| {

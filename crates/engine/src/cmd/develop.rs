@@ -2138,6 +2138,12 @@ pub fn specs() -> Vec<CommandSpec> {
 fn go_to_history_step(s: &mut Session, c: &str, id: PhotoId, i: usize) -> Result<Value> {
     let ph = s.catalog.photo(id).ok_or_else(|| bad(c, "no photo"))?;
     let st = ph.history.get(i).cloned().ok_or_else(|| bad(c, "no such step"))?;
+    let profile = &st.settings.profile.id;
+    if crate::camera_looks::find(profile).is_some()
+        && let Some(why) = s.profile_misfit(profile, id)
+    {
+        return Err(bad(c, why));
+    }
     let cursor = (i.saturating_add(1) < ph.history.len()).then_some(i);
     let label = format!("History: {}", st.label);
     let edited = Some((s.clock)());

@@ -136,7 +136,7 @@ fn show_with_thumbnail(
             PROFILES.iter().filter(|p| p.group == g).map(|p| (p.id.to_string(), p.name.to_string(), p.group.to_string())).collect(),
         ));
     }
-    let looks = app.session.catalog.photo(id).map(|p| lightcraft_engine::camera_looks::for_photo(p)).unwrap_or_default();
+    let looks = app.session.offered_camera_looks(id);
     if let Some(first) = looks.first() {
         sections.push((&first.group, "", false, looks.iter().map(|l| (l.id.clone(), l.name.clone(), l.group.clone())).collect()));
     }

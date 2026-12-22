@@ -324,14 +324,14 @@ look (0 %) to the measured look (100 %). Looks render on the CPU, as LUT profile
   bundled profile's matrix and hue/saturation table, and the table can map two camera colours to one: on a grid of
   object colours up to chroma 90, the worst 1 % come back from the decoded pixel more than 2.9 ΔE76 from the camera
   colour that produced it, up to 24, mostly yellow greens near hue 120 to 150, because another camera colour decodes to
-  the same pixel. The plain decode also clips the channel a saturated colour has below 0 in Rec.2020. So a photo whose
-  profile is a look is decoded with the matrix alone and keeps such channels (`files::load_vec_for_look`; the media cache
+  the same pixel. Both decodes preserve signed channels. A photo whose
+  profile is a look above Amount 0 is decoded with the matrix alone and keeps such channels (`files::load_vec_for_look`; the media cache
   keeps that decode apart from the plain one, so switching to or from a look decodes the photo again). Everything before
   the look, white balance and healing included, keeps them too, and a look renders on the CPU, so they reach it. For any
   render of that decode without a look (the other profiles' thumbnails, before and after, and the starting look that Amount
   blends with), the finishing stage first completes the starting colour as the plain decode has it: the table at the
-  as-shot white balance, then the clip, then the edits (`looks::Starting`). At Amount 0 a photo so renders like the plain
-  decode, whatever its white balance and local adjustments are. A look previewed on a photo decoded plainly, as in the profile browser's thumbnails while another
+  as-shot white balance, then white balance and the edits (`looks::Starting`). At Amount 0 the engine uses the plain
+  decode directly. A look previewed on a photo decoded plainly, as in the profile browser's thumbnails while another
   profile is applied, undoes the table by a few fixed-point steps, which is close except in those colours.
 - **Dynamic range.** At DR200 and DR400 the camera exposes the sensor one or two stops darker and brightens its rendering
   back, whatever dynamic range a conversion asks for. Unscaled, DR200 photos came out a stop dark through a look (a
@@ -385,7 +385,7 @@ settings are not part of the looks (each is the camera's default). A smart previ
 encoding version 5 also the matrix and table it was made with, so while the original is offline a look is shown and
 exported from it approximately. A smart preview from an older version has neither: the photo is shown with its starting
 look, the Edit and Profiles panels say so (`profiles.menu` as `notice`), and an export fails until the original is back or
-another profile is chosen. Convert to DNG skips a photo with a look, which would lose it. A colour or luminance range mask
+another profile is chosen. Once the offline preview is decoded, the picker omits unavailable looks and the profile command refuses them. Rebuilding the preview replaces the cached pixels too. Convert to DNG skips a photo with a look, which would lose it. A colour or luminance range mask
 selects on the look's decode, whose saturated colours differ a little from the plain one's. A photo with an AI-denoised picture is decoded plainly,
 and so is every photo in the web build, which has no separate decode for looks: their looks undo the table
 approximately. So does a look previewed on a photo without one, in the loupe while it is hovered and in the profile

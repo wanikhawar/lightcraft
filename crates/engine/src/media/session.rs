@@ -913,6 +913,22 @@ impl crate::Session {
         Ok(job)
     }
 
+    /// A decoded legacy preview cannot render a new measured look while the original is offline.
+    /// Keep that temporary limitation out of the rules for storing settings.
+    pub(crate) fn proxy_blocks_look(&self, id: PhotoId, look: &lightcraft_pipeline::looks::Look) -> bool {
+        let Some(p) = self.catalog.photo(id) else { return false };
+        self.media.decoded_facts(id, source_info(p)).is_some_and(|(info, proxy)| {
+            proxy && self.media.original_offline(p) && (!info.raw || info.camera_rgb.as_ref().is_none_or(|c| !look.fits(&c.model)))
+        })
+    }
+
+    /// Measured looks available for selection in the browser, menus and automation.
+    pub fn offered_camera_looks(&self, id: PhotoId) -> Vec<&'static lightcraft_pipeline::looks::Look> {
+        let Some(p) = self.catalog.photo(id) else { return Vec::new() };
+        let looks = crate::camera_looks::for_photo(p);
+        if looks.first().is_some_and(|look| self.proxy_blocks_look(id, look)) { Vec::new() } else { looks }
+    }
+
     /// Why photo `id` shows its starting look instead of the measured look its settings name: its original is offline
     /// and its smart preview, the source decoded now, can't render one. `None` when the look renders, or before anything
     /// is decoded.

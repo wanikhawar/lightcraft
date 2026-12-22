@@ -174,10 +174,7 @@ impl std::fmt::Display for MissingLook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = &self.look.name;
         if self.smart_preview {
-            write!(
-                f,
-                "The profile “{name}” needs the original file, which is offline: its smart preview was made by an older version and can't render it. Reconnect the original or choose another profile."
-            )
+            write!(f, "The profile “{name}” can't be rendered from this smart preview. Reconnect the offline original or choose another profile.")
         } else {
             write!(f, "The profile “{name}” can't be rendered from this file. Choose another profile.")
         }
@@ -189,7 +186,7 @@ impl std::fmt::Display for MissingLook {
 /// original.
 pub fn missing(settings: &lightcraft_develop::DevelopSettings, info: &lightcraft_pipeline::SourceInfo, smart_preview: bool) -> Option<MissingLook> {
     let look = find(&settings.profile.id).filter(|_| settings.profile.amount > 0.0)?;
-    if looks::LookParams::new(settings, info).is_some() {
+    if looks::LookParams::new(settings, info).is_some_and(|p| p.camera.inverse().is_some()) {
         return None;
     }
     Some(MissingLook { look, smart_preview })

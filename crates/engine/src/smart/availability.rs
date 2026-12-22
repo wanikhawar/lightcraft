@@ -47,6 +47,10 @@ impl Validated {
 pub struct Availability {
     #[cfg(any(test, not(target_arch = "wasm32")))]
     validated: Validated,
+    // Decodes hold a weak reference to the file revision they read. Replacing the
+    // file expires every cached size and any still-running read of that revision.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
+    pub(super) revisions: Revisions,
     any: FileAvailability,
     preview: FileAvailability,
     sensor: FileAvailability,
@@ -62,6 +66,8 @@ impl Default for Availability {
             cache
         };
         Self {
+            #[cfg(any(test, not(target_arch = "wasm32")))]
+            revisions: Default::default(),
             any: cache(None),
             preview: cache(Some(false)),
             sensor: cache(Some(true)),
@@ -87,6 +93,7 @@ impl Availability {
     #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn invalidate(&self, paths: &[std::path::PathBuf]) {
         for path in paths {
+            self.revisions.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(path);
             self.validated.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(path);
             let path = path.to_string_lossy();
             for cache in [&self.any, &self.preview, &self.sensor] {
@@ -94,7 +101,24 @@ impl Availability {
             }
         }
     }
+}
 
+#[cfg(any(test, not(target_arch = "wasm32")))]
+#[derive(Clone, Debug, Default)]
+pub(super) struct Revisions(Arc<Mutex<HashMap<PathBuf, Arc<()>>>>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Revisions {
+    pub(super) fn revision(&self, path: &Path) -> std::sync::Weak<()> {
+        let mut revisions = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if revisions.len() >= 4096 {
+            revisions.retain(|_, revision| Arc::weak_count(revision) > 0);
+        }
+        Arc::downgrade(revisions.entry(path.to_owned()).or_default())
+    }
+}
+
+impl Availability {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn validated(&self, path: &Path, expected: Option<bool>) -> bool {
         self.validated.check(path, expected)

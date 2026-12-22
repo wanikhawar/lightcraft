@@ -205,12 +205,18 @@ pub struct DecodedSource {
     /// These pixels came from the photo's smart preview (an offline original), not from its file.
     /// A refresh must never rebuild a proxy from itself: that would stamp its older look as current.
     pub from_proxy: bool,
+    /// Expires when the backing smart preview is replaced.
+    pub proxy_revision: Option<std::sync::Weak<()>>,
     /// Developed from a smaller copy of the raw image that the file keeps ([`ReducedLoader`]), not from the image
     /// itself: good for a thumbnail, never for an export.
     pub reduced: bool,
 }
 
 impl DecodedSource {
+    pub(super) fn current(&self) -> bool {
+        self.proxy_revision.as_ref().is_none_or(|revision| revision.strong_count() != 0)
+    }
+
     pub fn new(image: Arc<Rgb32f>, info: Option<SourceInfo>) -> Self {
         DecodedSource {
             image,
@@ -221,6 +227,7 @@ impl DecodedSource {
             outliers: false,
             lens: None,
             from_proxy: false,
+            proxy_revision: None,
             reduced: false,
         }
     }
@@ -431,6 +438,7 @@ impl SourceRef {
                                     outliers: *outliers,
                                     lens: made_lens,
                                     from_proxy: false,
+                                    proxy_revision: None,
                                     reduced: false,
                                 })
                             })
