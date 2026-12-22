@@ -1,0 +1,10 @@
+{"method": "engine.execute", "params": {"command": "view.theme", "params": {"theme": "paper"}}}
+{"method": "ui.set", "params": {"language": "en"}}
+{"method": "ui.set", "params": {"view": "squareGrid"}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "engine.execute", "params": {"command": "library.select", "params": {"ids": [4]}}}
+{"method": "engine.execute", "params": {"command": "photo.label", "params": {"label": "red"}}}
+{"method": "engine.execute", "params": {"command": "library.select", "params": {"ids": [2, 3, 4, 5]}}}
+{"method": "ui.set", "params": {"view": "detail"}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/paper-film.png"}}
