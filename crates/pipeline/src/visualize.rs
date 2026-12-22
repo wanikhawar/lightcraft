@@ -247,6 +247,15 @@ impl Overlay {
         matches!(self, Overlay::ClipShadows | Overlay::ClipHighlights | Overlay::ClipWarnings)
     }
 
+    /// The mixer preview omits the selected band's edits from the HDR histogram too.
+    /// Other diagnostic views leave the HDR render alone.
+    pub fn for_hdr_histogram(self) -> Self {
+        match self {
+            Self::MixerBand { .. } => self,
+            _ => Self::None,
+        }
+    }
+
     /// Whether the overlay reads the render's colours as sRGB values, so a render for a display profile
     /// is made in sRGB (histogram-like), the overlay drawn, and the result then converted for the
     /// display: the clipping views test sRGB values, and the Colour Mixer range classifies hues through
