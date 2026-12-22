@@ -213,7 +213,7 @@ pub(super) fn show(ui: &mut Ui, id: &str, icon: Icon, size: Vec2, active: bool, 
 pub(super) fn show_over_photo(ui: &mut Ui, id: &str, icon: Icon, size: Vec2, active: bool, enabled: bool, tooltip: &str) -> IconButtonOutput {
     let tooltip = crate::i18n::tr(tooltip);
     let (label, hint) = super::split_key_hint(tooltip);
-    let palette = Palette::over_photo(&Tokens::get(ui.ctx()));
+    let palette = Palette::from(&Tokens::get(ui.ctx()));
     show_named(ui, id, icon, size, active, enabled, (label, hint, tooltip, false, palette))
 }
 
