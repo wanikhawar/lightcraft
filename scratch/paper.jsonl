@@ -1,0 +1,28 @@
+{"method": "engine.execute", "params": {"command": "view.theme", "params": {"theme": "paper"}}}
+{"method": "ui.set", "params": {"language": "en"}}
+{"method": "ui.set", "params": {"view": "squareGrid"}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/paper-grid.png"}}
+{"method": "ui.set", "params": {"view": "detail", "right": "edit", "rightWidth": 300, "openSections": ["curve"]}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/paper-curve.png"}}
+{"method": "ui.set", "params": {"curveChannel": "green"}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/paper-curve-green.png"}}
+{"method": "ui.set", "params": {"openSections": ["grading", "colorGrading", "color"]}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/paper-grading.png"}}
+{"method": "engine.execute", "params": {"command": "panel.crop", "params": {}}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/paper-crop.png"}}
+{"method": "ui.set", "params": {"right": "masking"}}
+{"method": "engine.execute", "params": {"command": "mask.add", "params": {"kind": "radial"}}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/paper-mask.png"}}
+{"method": "engine.execute", "params": {"command": "view.people", "params": {}}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/paper-people.png"}}
+{"method": "ui.set", "params": {"view": "squareGrid"}}
+{"method": "engine.execute", "params": {"command": "dialog.print", "params": {}}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "ui.screenshot", "params": {"path": "shots/paper-print.png"}}
