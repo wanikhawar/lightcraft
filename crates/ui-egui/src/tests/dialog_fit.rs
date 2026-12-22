@@ -255,3 +255,102 @@ fn about_opens_again_after_ok_closed_it() {
         assert_eq!(h.app.session.active(), Some(photo), "grid clicks work after OK");
     }
 }
+
+// Scratch probe for #5599. Feed host pointer input through the real toolbar and dialog.
+fn probe_5599_more(right: crate::state::RightPanel, hover_frames: usize) {
+    use crate::state::{Dialog, ViewMode};
+
+    fn click(h: &mut Headless, pos: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        h.events.extend([egui::Event::PointerMoved(pos), button(true)]);
+        h.step();
+        h.events.push(button(false));
+        h.step();
+    }
+
+    let case = format!("panel={right:?}, hover_frames={hover_frames}");
+    eprintln!("#5599 {case}");
+    let mut h = demo([1400.0, 900.0]);
+    let r = h.request("ui.set", json!({"view": "detail", "right": right, "filmstrip": true}), T);
+    assert_eq!(r["ok"], true, "{case}: {r}");
+    assert!(h.settle(T), "{case}: Detail did not settle");
+    assert_eq!(h.app.ui.view, ViewMode::Detail, "{case}");
+    assert_eq!(h.app.ui.right, right, "{case}");
+    assert!(h.app.image_rect.is_some(), "{case}: no photo on screen");
+
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, h.size);
+    let filmstrip = rect(&h, "filmstrip").intersect(screen);
+    let other = h
+        .app
+        .session
+        .visible_cloned()
+        .into_iter()
+        .filter(|&photo| Some(photo) != h.app.session.active())
+        .find_map(|photo| {
+            let id = format!("film:{}", photo.0);
+            let (_, cell) = h.app.widgets.iter().find(|(w, _)| w == &id)?;
+            let at = cell.center();
+            filmstrip.contains(at).then_some((photo, at))
+        })
+        .expect("another visible photo in the filmstrip");
+
+    for attempt in 1..=10 {
+        let more = rect(&h, "icon:more").center();
+        assert!(screen.contains(more), "{case}: More is off screen at {more:?}");
+        h.events.push(egui::Event::PointerMoved(more));
+        for _ in 0..hover_frames {
+            h.step();
+        }
+        let tooltip = h.painted_text().iter().any(|text| text == crate::i18n::tr("More"));
+        eprintln!("#5599 {case}, attempt={attempt}: clicking More at {more:?}, tooltip={tooltip}");
+        click(&mut h, more);
+        assert_eq!(h.app.ui.dialog, Some(Dialog::About), "{case}, attempt={attempt}: More did not open About");
+
+        // Give the SDK a few frames to draw its footer, then check the target before clicking.
+        for _ in 0..12 {
+            h.step();
+        }
+        let ok = h
+            .app
+            .widgets
+            .iter()
+            .find(|(w, _)| w == "button:dialogOk")
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("{case}, attempt={attempt}: About opened without an OK button"));
+        eprintln!("#5599 {case}, attempt={attempt}: OK={ok:?}");
+        assert!(ok.is_positive() && screen.contains_rect(ok), "{case}, attempt={attempt}: OK {ok:?} is outside {screen:?}");
+        click(&mut h, ok.center());
+        for _ in 0..6 {
+            h.step();
+        }
+        assert!(h.app.ui.dialog.is_none(), "{case}, attempt={attempt}: OK did not close About");
+        eprintln!("#5599 {case}, attempt={attempt}: OK closed About");
+    }
+
+    // Test another control immediately after the last close, while still in the single-photo view.
+    let (photo, at) = other;
+    click(&mut h, at);
+    eprintln!("#5599 {case}: clicked filmstrip photo {photo:?}; active={:?}", h.app.session.active());
+    assert_eq!(h.app.session.active(), Some(photo), "{case}: filmstrip click did not recover after OK");
+    h.settle(T);
+}
+
+#[test]
+fn probe_5599_edit_immediate_more() {
+    probe_5599_more(crate::state::RightPanel::Edit, 1);
+}
+
+#[test]
+fn probe_5599_edit_delayed_more() {
+    probe_5599_more(crate::state::RightPanel::Edit, 60);
+}
+
+#[test]
+fn probe_5599_crop_immediate_more() {
+    probe_5599_more(crate::state::RightPanel::Crop, 1);
+}
+
+#[test]
+fn probe_5599_crop_delayed_more() {
+    probe_5599_more(crate::state::RightPanel::Crop, 60);
+}
