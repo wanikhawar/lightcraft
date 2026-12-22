@@ -61,3 +61,7 @@ Notes
   [storytold/craft-fonts](https://github.com/storytold/craft-fonts), with their licences and attribution in its
   `ATTRIBUTION.md`, and are embedded only in builds made with the optional `CRAFT_FONTS_DIR` build input (all official
   releases). Never commit font files here; add new fonts to craft-fonts.
+
+## Generated RAW files for measuring neighbour preparation
+
+The fork-only benchmark.rs generates nine uncompressed RGGB DNGs from arithmetic gradients and checker patterns with LightCraft's DNG writer, following the Bayer fixture in crates/engine/src/tests/xmp.rs. Original test data for #6319, under the repository licence. No external media.
