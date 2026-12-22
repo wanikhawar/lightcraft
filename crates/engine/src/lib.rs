@@ -1412,7 +1412,13 @@ impl Session {
                         let camera_salt = |id: &str| if cmd::dcp_profiles::is_dcp_id(id) { self.media.camera_profile_salt(p, id) } else { 0 };
                         let profile_changed =
                             p.develop.profile.id != settings.profile.id && camera_salt(&p.develop.profile.id) != camera_salt(&settings.profile.id);
-                        let raw_changed = p.develops_raw() && (profile_changed || p.develop.removes_hot_pixels() != settings.removes_hot_pixels());
+                        // Infrared changes the decoded pixels and which smart preview belongs to this photo.
+                        let fit_changed = p.fitted_look() && p.develop.infrared != settings.infrared;
+                        if fit_changed {
+                            invalidated.push((*id, true));
+                        }
+                        let raw_changed =
+                            p.develops_raw() && (profile_changed || fit_changed || p.develop.removes_hot_pixels() != settings.removes_hot_pixels());
                         if raw_changed || lightcraft_pipeline::negative::enabled(&p.develop) != lightcraft_pipeline::negative::enabled(settings) {
                             forget_measurements.push(*id);
                         }
@@ -2452,7 +2458,8 @@ impl Session {
         new_json["lens_blur"] = serde_json::json!(new.lens_blur);
         let mut delta = json_delta(&old_json, &new_json)?;
         if let Some(o) = delta.as_object_mut() {
-            for k in ["spots", "red_eye", "version", "process"] {
+            // A selection can mix converted and ordinary cameras, even of the same model.
+            for k in ["spots", "red_eye", "version", "process", "infrared"] {
                 o.remove(k);
             }
             // Automatic assignment follows each photo's own choice. Explicit Detail copy/paste can carry it.
