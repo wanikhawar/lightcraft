@@ -673,6 +673,149 @@ fn playback_controls_show_on_pointer_movement_and_hide() {
     h.settle(SETTLE);
 }
 
+/// What a control-bar button painted inside its face: glyph inks, plate fills and focus ring colours.
+#[derive(Default)]
+struct Painted {
+    glyph: Vec<egui::Color32>,
+    plate: Vec<egui::Color32>,
+    ring: Vec<egui::Color32>,
+}
+
+fn painted_in(h: &Headless, face: egui::Rect) -> Painted {
+    let mut out = Painted::default();
+    let inside = |shape: &egui::Shape| face.expand(0.5).contains_rect(shape.visual_bounding_rect());
+    for shape in h.view.painted_shapes().iter().filter(|s| inside(s)) {
+        match shape {
+            // the plate and the ring are nearly the button's size; the glyph's bars are narrow
+            egui::Shape::Rect(r) if r.rect.width() >= face.width() * 0.75 => {
+                out.plate.extend(Some(r.fill).filter(|c| c.a() > 0));
+                out.ring.extend(Some(r.stroke.color).filter(|c| r.stroke.width > 0.0 && c.a() > 0));
+            }
+            egui::Shape::Rect(r) => out.glyph.extend(Some(r.fill).filter(|c| c.a() > 0)),
+            egui::Shape::Path(path) => {
+                out.glyph.extend(Some(path.fill).filter(|c| c.a() > 0));
+                if let egui::epaint::ColorMode::Solid(c) = path.stroke.color {
+                    out.glyph.extend(Some(c).filter(|c| path.stroke.width > 0.0 && c.a() > 0));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The control bar's painted fill: the smallest filled rect round all the buttons.
+fn bar_fill(h: &Headless, faces: &[egui::Rect]) -> egui::Color32 {
+    h.view
+        .painted_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(r) if r.fill.a() > 0 && faces.iter().all(|f| r.rect.contains_rect(*f)) => Some((r.rect.area(), r.fill)),
+            _ => None,
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .expect("the control bar is painted")
+        .1
+}
+
+/// The control bar is dark over the photo in every theme, so its buttons' glyphs and focus ring
+/// must read on it (over a black or a white photo), not take the theme's chrome colours (#6482).
+#[test]
+fn control_bar_buttons_read_over_any_photo_in_every_theme() {
+    use crate::button::contrast;
+    use crate::theme::ThemeKind;
+    use egui::{Color32, Event, Key, Modifiers, PointerButton, Pos2, pos2};
+
+    const IDS: [&str; 4] = ["icon:slideshowPrevious", "icon:slideshowPlayPause", "icon:slideshowNext", "icon:slideshowEnd"];
+    // frames for hover and press looks to settle
+    fn frames(h: &mut Headless, events: Vec<Event>) {
+        h.events.extend(events);
+        for _ in 0..15 {
+            h.step();
+        }
+    }
+    let press = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+
+    let mut h = grid();
+    run(&mut h, "view.slideshow", json!({"interval": 600}));
+    frames(&mut h, vec![Event::PointerMoved(pos2(400.0, 300.0))]);
+    frames(&mut h, vec![Event::PointerMoved(pos2(500.0, 300.0))]);
+    let face = |h: &Headless, id: &str| h.app.widgets.iter().find(|(w, _)| w == id).unwrap_or_else(|| panic!("no {id}")).1;
+    let faces = IDS.map(|id| face(&h, id));
+    // on the bar, above the buttons: keeps the controls up without hovering any
+    let rest = pos2(faces[1].center().x, faces[1].top() - 3.0);
+    let shown = |h: &Headless| h.app.ui.slideshow.as_ref().is_some_and(|r| r.controls_until - h.time() > 0.5);
+
+    for kind in ThemeKind::ALL {
+        h.app.ui.settings.select_theme(kind);
+        for (id, face) in IDS.into_iter().zip(faces) {
+            // glyph and plate on the bar, over the darkest and the brightest photo
+            let check = |h: &Headless, state: &str| {
+                assert_eq!(crate::theme::current(&h.view.ctx), Some(kind));
+                assert!(shown(h), "{kind:?} {id} {state}: the controls are fully shown");
+                let (bar, painted) = (bar_fill(h, &faces), painted_in(h, face));
+                assert!(!painted.glyph.is_empty(), "{kind:?} {id} {state}: no glyph painted");
+                for photo in [Color32::BLACK, Color32::WHITE] {
+                    let under = painted.plate.iter().fold(photo.blend(bar), |under, fill| under.blend(*fill));
+                    for ink in &painted.glyph {
+                        let ratio = contrast(under.blend(*ink), under);
+                        assert!(ratio >= 3.0, "{kind:?} {id} {state} over {photo:?}: glyph {ratio:.2}");
+                    }
+                }
+                painted
+            };
+            frames(&mut h, vec![Event::PointerMoved(rest)]);
+            check(&h, "at rest");
+            frames(&mut h, vec![Event::PointerMoved(face.center())]);
+            let hover = check(&h, "hovered").plate;
+            assert!(!hover.is_empty(), "{kind:?} {id}: no hover plate");
+            frames(&mut h, vec![press(face.center(), true)]);
+            assert!(!check(&h, "pressed").plate.is_empty(), "{kind:?} {id}: no pressed plate");
+            // released off the button: no activation
+            frames(&mut h, vec![Event::PointerMoved(rest), press(rest, false)]);
+
+            let target = h.app.widget_hits.iter().find(|(w, _)| w == id).expect("a focusable button").1.id;
+            for _ in 0..12 {
+                frames(
+                    &mut h,
+                    [true, false]
+                        .map(|pressed| Event::Key { key: Key::Tab, physical_key: Some(Key::Tab), pressed, repeat: false, modifiers: Modifiers::NONE })
+                        .to_vec(),
+                );
+                // Tab doesn't move the pointer, which keeps the controls up
+                if h.view.ctx.memory(|m| m.focused()) == Some(target) {
+                    break;
+                }
+            }
+            assert_eq!(h.view.ctx.memory(|m| m.focused()), Some(target), "{kind:?} {id}: Tab reaches it");
+            let ring = check(&h, "focused").ring;
+            assert!(!ring.is_empty(), "{kind:?} {id}: no focus ring");
+            let bar = bar_fill(&h, &faces);
+            for photo in [Color32::BLACK, Color32::WHITE] {
+                let bare = photo.blend(bar);
+                for under in [bare, hover.iter().fold(bare, |under, fill| under.blend(*fill))] {
+                    for ink in &ring {
+                        let ratio = contrast(under.blend(*ink), under);
+                        assert!(ratio >= 3.0, "{kind:?} {id} over {photo:?}: focus ring {ratio:.2}");
+                    }
+                }
+            }
+        }
+    }
+
+    // fading out, the glyph is fainter than fully shown
+    let alpha = |h: &Headless| painted_in(h, faces[2]).glyph.iter().map(|c| c.a()).max();
+    frames(&mut h, vec![Event::PointerMoved(rest)]);
+    let full = alpha(&h).expect("a glyph");
+    h.events.push(Event::PointerMoved(pos2(500.0, 200.0)));
+    for _ in 0..((crate::panels::slideshow::CONTROLS_SECS - 0.25) * 60.0) as usize {
+        h.step();
+    }
+    let faded = alpha(&h).expect("still fading out");
+    assert!(faded < full, "fading: {faded} against {full}");
+    h.settle(SETTLE);
+}
+
 #[test]
 fn playback_settings_drive_the_slideshow_and_bad_ones_are_refused() {
     let mut h = grid();
