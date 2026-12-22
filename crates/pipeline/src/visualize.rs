@@ -153,7 +153,7 @@ impl Overlay {
     /// A plain (kind, value) pair, e.g. for sending a request to a web worker.
     pub fn to_parts(self) -> (u8, f64) {
         match self {
-            Overlay::None => (0, 0.0),
+            Overlay::None | Overlay::MixerBand { band: 8.., .. } => (0, 0.0),
             Overlay::PointColorRange(i) => (1, i as f64),
             Overlay::Spots(t) => (2, t as f64),
             Overlay::Mask { id, view, color, opacity } => (3, pack_mask(id, view, color, opacity) as f64),
@@ -198,7 +198,7 @@ impl Overlay {
     /// A stable value for render-cache keys (0 = no overlay).
     pub fn key(self) -> u64 {
         match self {
-            Overlay::None => 0,
+            Overlay::None | Overlay::MixerBand { band: 8.., .. } => 0,
             Overlay::PointColorRange(i) => 0x1000 + i as u64,
             Overlay::Spots(t) => 0x2000 + t as u64,
             Overlay::Mask { id, view, color, opacity } => 3 << 60 | pack_mask(id, view, color, opacity),
@@ -251,7 +251,7 @@ impl Overlay {
     /// Other diagnostic views leave the HDR render alone.
     pub fn for_hdr_histogram(self) -> Self {
         match self {
-            Self::MixerBand { .. } => self,
+            Self::MixerBand { band: 0..=7, .. } => self,
             _ => Self::None,
         }
     }
@@ -261,7 +261,7 @@ impl Overlay {
     /// display: the clipping views test sRGB values, and the Colour Mixer range classifies hues through
     /// the sRGB matrix.
     pub fn works_in_srgb(self) -> bool {
-        self.is_clipping() || matches!(self, Overlay::MixerBand { .. })
+        self.is_clipping() || matches!(self, Overlay::MixerBand { band: 0..=7, .. })
     }
 
     /// Whether the overlay draws from the render's detail planes ([`sharpen_plane`]).
@@ -939,6 +939,14 @@ mod tests {
             assert_eq!(all.iter().filter(|p| p.key() == o.key()).count(), 1, "{o:?}");
         }
         assert_eq!(Overlay::from_parts(12, 16.0), Overlay::None, "no such band");
+        for band in 8..=u8::MAX {
+            for sat in [false, true] {
+                let overlay = Overlay::MixerBand { band, sat };
+                let (kind, value) = overlay.to_parts();
+                assert_eq!(Overlay::from_parts(kind, value), Overlay::None);
+                assert_eq!(overlay.key(), Overlay::None.key());
+            }
+        }
     }
 
     #[test]
