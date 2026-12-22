@@ -12,7 +12,7 @@ use crate::{EngineError, Session};
 
 /// A store whose writes fail while `fail` is set (a full or unplugged disk).
 #[derive(Clone, Default)]
-struct Flaky {
+pub(super) struct Flaky {
     files: MemStore,
     fail: Arc<AtomicBool>,
     /// Only snapshots fail (appends work).
@@ -27,7 +27,7 @@ impl Flaky {
     fn failing(&self) -> bool {
         self.fail.load(Ordering::SeqCst)
     }
-    fn set_failing(&self, on: bool) {
+    pub(super) fn set_failing(&self, on: bool) {
         self.fail.store(on, Ordering::SeqCst);
     }
     /// The files as a crash at this moment would leave them.
@@ -68,7 +68,7 @@ impl Store for Flaky {
     }
 }
 
-fn open(store: &Flaky, seed: bool) -> Session {
+pub(super) fn open(store: &Flaky, seed: bool) -> Session {
     let mut s = Session::new();
     let stores = LibraryStores { dir: "flaky".into(), catalog: Box::new(store.clone()), files: Box::new(MemStore::new()), on_disk: false };
     s.open_library_in(stores, seed).unwrap();

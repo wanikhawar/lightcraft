@@ -29,9 +29,9 @@
 - Restore requests do not survive a restart. After an interruption, check the system Trash for missing
   originals and sidecars and put them back manually before repeating cleanup.
 - Keep other programs from changing files during permanent deletion. The identity check and removal
-  are separate operations. If catalog removal unexpectedly fails after erasure, the error identifies
-  the erased originals. `library.lastFailedTrashCommit` lists their IDs, paths and whether each record
-  was removed. Neither Undo nor the system Trash can recover permanently erased files.
+  are separate operations. If catalog removal or saving fails after erasure, check the
+  affected originals. `library.lastFailedTrashCommit` lists their IDs, paths and whether each record
+  was removed in memory. Neither Undo nor the system Trash can recover permanently erased files.
 - An external disk can use its own Trash even when the home Trash cannot be created. Moving files to
   the Trash is unavailable on Windows and in the browser.
 

@@ -117,6 +117,7 @@ struct Ownership {
 pub struct Survey {
     library: Arc<()>,
     folders: HashMap<PathBuf, Surveyed>,
+    scoped_retry: bool,
     candidates: HashMap<PhotoId, EraseCandidate>,
 }
 
@@ -237,7 +238,8 @@ impl Survey {
     }
 
     /// Recheck previously reported evidence even if the path has since been relinked.
-    pub(crate) fn reuse_erase_candidates(&mut self, previous: &TrashRetryReports, ids: &[PhotoId]) {
+    pub(crate) fn reuse_erase_candidates(&mut self, previous: &TrashRetryReports, ids: &[PhotoId], scoped: bool) {
+        self.scoped_retry = scoped;
         self.candidates.extend(ids.iter().filter_map(|id| Some((*id, previous.candidates.get(id)?.evidence.clone()))));
     }
 
@@ -368,7 +370,7 @@ impl TrashPlan {
                 Some((p.id, EraseCandidate { path: p.file.clone(), disk: Some(Arc::clone(disk)), identity }))
             })
             .collect();
-        Survey { library: Arc::clone(&self.library), folders, candidates }
+        Survey { library: Arc::clone(&self.library), folders, candidates, scoped_retry: false }
     }
 
     /// Find the current owners in the recorded and real folders, including offline sidecar owners.
@@ -842,6 +844,10 @@ impl<'a> Worker<'a> {
         if self.stopped_at(p) {
             return;
         }
+        // A scoped retry must also protect against moving a different original to a working Trash.
+        if self.survey.scoped_retry && !self.approved_group(p, others, &p.file, &attempted_disk, attempted_identity, false) {
+            return;
+        }
         match Trashed::take(&p.file, self.bin) {
             Ok(original) => {
                 if let (Some(entry), Some(target)) = (entry, target)
@@ -878,6 +884,35 @@ impl<'a> Worker<'a> {
         #[cfg(unix)]
         if self.unlink_identities.get(&identity).copied().is_some_and(|before| approved.identity == Some(before)) {
             return true;
+        }
+        false
+    }
+
+    /// Check every selected spelling before moving or erasing their shared entry.
+    fn approved_group(
+        &mut self,
+        p: &Planned,
+        others: &[&Planned],
+        entry: &Path,
+        disk: &Option<Arc<Disk>>,
+        identity: Option<EraseIdentity>,
+        confirmed_no_trash: bool,
+    ) -> bool {
+        let aliases = others.iter().copied().filter(|q| q.file == p.file || crate::walk::same_link(&q.file, entry));
+        let approved = |q| disk.as_deref().zip(identity).is_some_and(|(disk, identity)| self.approved_entry(q, disk, identity));
+        if approved(p) && aliases.clone().all(&approved) {
+            return true;
+        }
+        let targets: Vec<_> = std::iter::once(p).chain(aliases).map(|q| (q, approved(q))).collect();
+        for (q, matches) in targets {
+            if !matches {
+                self.changed_originals.push(q.id.0);
+            }
+            if confirmed_no_trash || self.survey.trash_of(&q.folder) == TrashHere::No {
+                self.no_trash(q, disk.clone(), identity);
+            } else {
+                self.stay(q);
+            }
         }
         false
     }
@@ -936,8 +971,6 @@ impl<'a> Worker<'a> {
         if self.stopped_at(p) {
             return;
         }
-        // Other selected spellings of this entry also need consent for its current identity.
-        let aliases = others.iter().copied().filter(|q| q.file == p.file || crate::walk::same_link(&q.file, &entry));
         if disk_of(&p.folder).as_ref() != Some(disk) {
             self.changed_originals.push(p.id.0);
             self.no_trash(p, None, None);
@@ -955,15 +988,7 @@ impl<'a> Worker<'a> {
             .and_then(|_| EraseIdentity::read(&entry))
             .and_then(|identity| identity.open_link(&entry).map(|handle| (identity, handle)));
         let identity = EraseIdentity::read(&entry);
-        let approved = |q| identity.is_some_and(|identity| self.approved_entry(q, disk, identity));
-        if !approved(p) || !aliases.clone().all(&approved) {
-            let changed: Vec<_> = std::iter::once(p).chain(aliases).map(|q| (q, !approved(q))).collect();
-            for (q, changed) in changed {
-                if changed {
-                    self.changed_originals.push(q.id.0);
-                }
-                self.no_trash(q, current.clone(), identity);
-            }
+        if !self.approved_group(p, others, &entry, &current, identity, true) {
             return;
         }
         match self.bin.erase(&entry) {
@@ -1513,8 +1538,10 @@ impl TrashRecovery {
         let mut back = Vec::new();
         for group in &mut groups {
             undone.put_for_history(&mut group.original, self.bin.as_ref(), &group.aliases, &mut back);
-            for sidecar in &mut group.sidecars {
-                undone.put_for_history(sidecar, self.bin.as_ref(), &[], &mut back);
+            if matches!(group.original.now, Whereabouts::InPlace { .. }) {
+                for sidecar in &mut group.sidecars {
+                    undone.put_for_history(sidecar, self.bin.as_ref(), &[], &mut back);
+                }
             }
         }
         s.files_found(&back);
@@ -1537,7 +1564,7 @@ impl TrashRecovery {
             {
                 if retry && group.original.verified_at_destination() {
                     // The original was restored manually while the retry was pending.
-                    back.push(original.from.clone());
+                    original.record_restored(&group.aliases, &mut back);
                     group.original_pending = false;
                 } else {
                     let restored = undone.put(original, self.bin.as_ref(), &group.aliases, &mut back);
@@ -1545,7 +1572,7 @@ impl TrashRecovery {
                 }
             }
             group.sidecars.retain(|sidecar| {
-                if retry && !group.original.verified_at_destination() {
+                if group.original_pending || (retry && !group.original.verified_at_destination()) {
                     blocked += 1;
                     first_blocked.get_or_insert_with(|| group.original.path().to_path_buf());
                     return true;
@@ -1583,7 +1610,7 @@ impl TrashWork {
     pub(crate) fn finish_with_commit(mut self, s: &mut Session, c: &str, commit: impl FnOnce(&mut Session, &str, Op) -> Result<()>) -> TrashFinish {
         let mut recovery = TrashRecovery { bin: Arc::clone(&self.bin), library: Arc::clone(&self.library), pending: Vec::new() };
         let candidates = std::mem::take(&mut self.retry_candidates);
-        let retry_survey = Survey { library: Arc::clone(&self.library), folders: HashMap::new(), candidates };
+        let retry_survey = Survey { library: Arc::clone(&self.library), folders: HashMap::new(), candidates, scoped_retry: false };
         let result = self.finish_with_recovery(s, c, &mut recovery, commit);
         TrashFinish { result, recovery, retry_survey }
     }
@@ -1759,6 +1786,11 @@ impl TrashWork {
                 e => EngineError::Other(format!("{e}; {notes}")),
             });
         }
+        let erased_originals: Vec<_> = taken
+            .iter()
+            .filter(|(_, group)| group.original.now == Whereabouts::Erased)
+            .map(|(id, group)| json!({"id": id.0, "path": group.original.from, "recordRemoved": true}))
+            .collect();
         if let Some(entry) = s.undo.last_mut() {
             entry.trash = Some(TrashStep::PutBack(taken.into_iter().map(|(_, taken)| taken).collect()));
         }
@@ -1767,6 +1799,7 @@ impl TrashWork {
             "removed": n,
             "trashed": trashed,
             "erased": erased,
+            "erasedOriginals": erased_originals,
             "missing": missing.len(),
             "shared": shared.len(),
             "sidecarsLeft": sidecars_left,

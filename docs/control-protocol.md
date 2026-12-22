@@ -310,10 +310,16 @@ A new report for any of the same IDs expires the earlier report. Never drop `ret
 a stale report error. Review the current originals and obtain new approval if the report expires
 or `changedOriginals` lists a photo.
 
+A scoped retry checks the reported original before moving it to the Trash or erasing it. If a
+photo was relinked to another disk with a working Trash, its new original stays in place and the
+photo appears in `changedOriginals`. Inspect it before starting a new request.
+
 File moves happen before the catalog journal is durable. After a timeout or interruption, check
 the catalog and the original paths before repeating a request. A new session cannot resume the old
 session's restore queue. Use the system Trash to put back missing originals and XMP sidecars while
-they are still available. Permanent erasure cannot be undone.
+they are still available. Permanent erasure cannot be undone. If a journal write fails after
+erasure, call `library.lastFailedTrashCommit` in the same session for the erased paths and IDs.
+`recordRemoved` describes the in-memory catalog at the time of failure.
 
 ### When the library can't be saved
 

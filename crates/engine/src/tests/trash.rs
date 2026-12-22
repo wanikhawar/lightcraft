@@ -717,21 +717,28 @@ fn sidecars_of_many_photos_in_one_folder_go_with_them() {
 fn a_file_that_did_not_come_back_is_tried_again_at_the_next_undo() {
     let dir = Scratch::new("retry");
     let (a, b) = (dir.file("a.jpg", "A"), dir.file("b.jpg", "B"));
+    let sidecar = dir.file("a.xmp", "XMP");
     let mut s = session(&dir);
     let ids = [add(&mut s, &a), add(&mut s, &b)];
     trash(&mut s, &ids);
     // something is in a's place for now
     std::fs::write(&a, "IN THE WAY").unwrap();
     let undone = s.execute("edit.undo", &json!({})).unwrap()["undone"].as_str().unwrap().to_string();
-    assert!(undone.contains("1 file could not be put back"), "{undone}");
+    assert!(undone.contains("2 files could not be put back"), "{undone}");
     assert!(exists(&b));
+    assert!(!exists(&sidecar));
+    let waiting = in_bin(&dir);
+    assert_eq!(waiting.len(), 2);
     s.execute("edit.redo", &json!({})).unwrap();
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "IN THE WAY", "redo leaves what is not the photo's");
+    assert!(!exists(&sidecar));
+    assert!(waiting.iter().all(|name| dir.0.join("bin").join(name).is_file()));
     // the way is clear now: the next undo brings a back too
     std::fs::remove_file(&a).unwrap();
     let undone = s.execute("edit.undo", &json!({})).unwrap()["undone"].as_str().unwrap().to_string();
     assert_eq!(undone, "Move 2 Photos' Files to Trash", "nothing left to say");
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "A");
+    assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), "XMP");
     assert!(exists(&b) && in_bin(&dir).is_empty());
 }
 
@@ -743,10 +750,12 @@ fn a_commit_keeps_failed_undo_restores_for_a_file_only_retry() {
         let mut s = session(&dir);
         let id = add(&mut s, &photo);
         trash(&mut s, &[id]);
+        let trashed = in_bin(&dir);
         std::fs::write(&photo, "IN THE WAY").unwrap();
         let undone = s.undo_step().unwrap();
-        assert!(undone.contains("1 file could not be put back"), "{undone}");
-        assert!(has(&s, id) && exists(&sidecar));
+        assert!(undone.contains("2 files could not be put back"), "{undone}");
+        assert!(has(&s, id) && !exists(&sidecar));
+        assert_eq!(in_bin(&dir), trashed);
 
         let before = save_history.then(|| s.before_step());
         let added = add(&mut s, &dir.file("b.jpg", "B"));
@@ -754,18 +763,24 @@ fn a_commit_keeps_failed_undo_restores_for_a_file_only_retry() {
             s.step_kept(before);
         }
         assert!(s.redo.is_empty());
-        assert_eq!(s.pending_trash_restores(), 1);
+        assert_eq!(s.pending_trash_restores(), 2);
         assert!(s.execute("library.retryTrashRestores", &json!({})).is_err());
-        assert_eq!(s.pending_trash_restores(), 1);
+        assert_eq!(s.pending_trash_restores(), 2);
         assert_eq!(std::fs::read_to_string(&photo).unwrap(), "IN THE WAY");
+        assert!(!exists(&sidecar));
+        assert_eq!(in_bin(&dir), trashed);
 
         std::fs::remove_file(&photo).unwrap();
         std::fs::write(&sidecar, "EDITED").unwrap();
         let history = s.undo.len();
-        assert_eq!(s.execute("library.retryTrashRestores", &json!({})).unwrap()["restored"], 1);
-        assert_eq!(s.pending_trash_restores(), 0);
+        assert!(s.execute("library.retryTrashRestores", &json!({})).is_err());
+        assert_eq!(s.pending_trash_restores(), 1);
         assert_eq!(std::fs::read_to_string(&photo).unwrap(), "A");
         assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), "EDITED");
+        std::fs::remove_file(&sidecar).unwrap();
+        assert_eq!(s.execute("library.retryTrashRestores", &json!({})).unwrap()["restored"], 1);
+        assert_eq!(s.pending_trash_restores(), 0);
+        assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), "XMP");
         assert!(has(&s, id) && has(&s, added) && in_bin(&dir).is_empty());
         assert_eq!(s.undo.len(), history);
         assert!(s.redo.is_empty());
@@ -813,12 +828,13 @@ fn partial_trash_undo_and_redo_keep_known_locations_for_file_recovery() {
         let stack = s.catalog.alloc_stack_id();
         s.commit("Stack", Op::AddStack { stack: Stack { id: stack, photos: members.to_vec(), collapsed: false } }).unwrap();
         trash(&mut s, &[id]);
+        let in_trash = in_bin(&dir);
         std::fs::write(&photo, "IN THE WAY").unwrap();
         if redo {
             s.undo_step().unwrap();
-            assert!(exists(&sidecar));
+            assert!(!exists(&sidecar));
+            assert_eq!(in_bin(&dir), in_trash);
         }
-        let in_trash = in_bin(&dir);
 
         // The catalog rollback tries to restore the stack before bringing its member back.
         let history = if redo { &mut s.redo } else { &mut s.undo };
@@ -836,15 +852,13 @@ fn partial_trash_undo_and_redo_keep_known_locations_for_file_recovery() {
         assert!(s.catalog.stack(stack).is_some());
         assert_eq!(has(&s, id), redo);
         assert_eq!(in_bin(&dir), in_trash);
-        assert_eq!(exists(&sidecar), redo);
+        assert!(!exists(&sidecar));
 
         let error = s.retry_trash_restores().unwrap();
-        assert_eq!(s.pending_trash_restores(), if redo { 1 } else { 2 });
+        assert_eq!(s.pending_trash_restores(), 2);
         assert_eq!(in_bin(&dir), in_trash);
-        assert_eq!(exists(&sidecar), redo);
-        if !redo {
-            assert!(error.contains(&photo) && error.contains("missing, changed or unverifiable"), "{error}");
-        }
+        assert!(!exists(&sidecar));
+        assert!(error.contains(&photo) && error.contains("missing, changed or unverifiable"), "{error}");
         assert_eq!(std::fs::read_to_string(&photo).unwrap(), "IN THE WAY");
         std::fs::remove_file(&photo).unwrap();
         assert!(s.retry_trash_restores().is_none());
@@ -1328,6 +1342,39 @@ fn undo_refreshes_only_selected_aliases_that_still_lead_to_the_restored_entry() 
     std::fs::remove_file(dir.at("retargeted")).unwrap();
     std::os::unix::fs::symlink(Path::new(&alternate).parent().unwrap(), dir.at("retargeted")).unwrap();
     s.execute("edit.undo", &json!({})).unwrap();
+    assert!(!s.media.availability.is_gone(&paths[0]));
+    assert!(!s.media.availability.is_gone(&paths[1]));
+    assert!(s.media.availability.is_gone(&paths[2]));
+}
+
+#[cfg(unix)]
+#[test]
+fn recognizing_a_manual_trash_restore_refreshes_only_aliases_of_that_entry() {
+    let dir = Scratch::new("avail-manual-restore");
+    let original = dir.file("real/a.jpg", "A");
+    let alternate = dir.file("elsewhere/a.jpg", "OTHER");
+    for link in ["kept", "retargeted"] {
+        std::os::unix::fs::symlink(dir.at("real"), dir.at(link)).unwrap();
+    }
+    let paths = [original, dir.at("kept/a.jpg"), dir.at("retargeted/a.jpg")];
+    let mut s = session(&dir);
+    s.media.availability.run_in_background(Arc::new(|| {}));
+    let ids = paths.each_ref().map(|p| add(&mut s, p));
+    assert_eq!(trash(&mut s, &ids)["trashed"], 1);
+    assert!(s.media.availability.sweep(paths.to_vec()));
+    wait_for("all paths to be found gone", || paths.iter().all(|p| s.media.availability.is_gone(p)));
+
+    std::fs::write(&paths[0], "IN THE WAY").unwrap();
+    s.undo_step().unwrap();
+    add(&mut s, &dir.file("other.jpg", "B"));
+    assert_eq!(s.pending_trash_restores(), 1);
+    std::fs::remove_file(&paths[0]).unwrap();
+    std::fs::rename(dir.0.join("bin/1-a.jpg"), &paths[0]).unwrap();
+    std::fs::remove_file(dir.at("retargeted")).unwrap();
+    std::os::unix::fs::symlink(Path::new(&alternate).parent().unwrap(), dir.at("retargeted")).unwrap();
+    assert!(paths.iter().all(|p| s.media.availability.is_gone(p)));
+
+    assert_eq!(s.execute("library.retryTrashRestores", &json!({})).unwrap()["restored"], 1);
     assert!(!s.media.availability.is_gone(&paths[0]));
     assert!(!s.media.availability.is_gone(&paths[1]));
     assert!(s.media.availability.is_gone(&paths[2]));
@@ -1887,8 +1934,8 @@ fn compensation_retries_only_files_it_could_not_put_back() {
         let error = finished.result.unwrap_err().to_string();
         assert!(error.contains("could not be put back"), "{error}");
         assert!(!error.contains("nothing was changed"), "{error}");
-        assert_eq!(finished.recovery.pending(), 1);
-        assert!(has(&s, id.0) && exists(&sidecar));
+        assert_eq!(finished.recovery.pending(), 2);
+        assert!(has(&s, id.0) && !exists(&sidecar));
         assert!(finished.recovery.retry(&s).is_some());
         assert_eq!(std::fs::read_to_string(&photo).unwrap(), "IN THE WAY");
 
@@ -2039,7 +2086,8 @@ fn partial_trash_commit_replays_only_the_files_of_photos_that_left() {
         assert_eq!(finished.recovery.pending(), 0, "the undo entry owns the outstanding put-back");
         assert!(!has(&s, ia.0) && !has(&s, first.0));
         assert!(has(&s, ib.0) && has(&s, second.0));
-        assert!(exists(&b) && exists(&shared) && exists(&sidecar));
+        assert!(exists(&b) && exists(&shared));
+        assert_eq!(exists(&sidecar), !blocked);
         if blocked {
             assert_eq!(std::fs::read_to_string(&a).unwrap(), "IN THE WAY");
             std::fs::remove_file(&a).unwrap();
@@ -2047,6 +2095,7 @@ fn partial_trash_commit_replays_only_the_files_of_photos_that_left() {
 
         s.execute("edit.undo", &json!({})).unwrap();
         assert!(has(&s, ia.0) && has(&s, first.0));
+        assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), "XMP");
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "A");
         assert!(in_bin(&dir).is_empty());
         s.execute("edit.redo", &json!({})).unwrap();
@@ -2867,4 +2916,61 @@ fn unlinking_one_hard_link_does_not_approve_a_replacement_for_another() {
     assert_eq!(result["noTrash"], json!([ids[1]]), "{result}");
     assert_eq!(result["changedOriginals"], json!([ids[1]]), "{result}");
     assert!(!exists(&first) && exists(&second) && has(&s, ids[1]));
+}
+
+#[test]
+fn a_scoped_retry_cannot_move_a_relinked_original_to_a_working_trash() {
+    for bulk in [false, true] {
+        let dir = Scratch::new("retry-working-trash");
+        let (old, new) = (dir.file("nas/a.jpg", "OLD"), dir.file("a.jpg", "NEW"));
+        let mut s = session(&dir);
+        let id = add(&mut s, &old);
+        let (command, mut params) = if bulk {
+            run(&mut s, "photo.delete", &[id], json!({})).unwrap();
+            ("library.emptyRecentlyDeleted", json!({"files": "trash"}))
+        } else {
+            ("photo.trashFiles", json!({"id": id}))
+        };
+        let report = s.execute(command, &params).unwrap();
+        assert_eq!(report["noTrash"], json!([id]));
+        s.commit(
+            "Relink",
+            Op::Relink { id: PhotoId(id), file_name: "a.jpg".into(), source: Source::File { path: new.clone() }, format: None, kind: None },
+        )
+        .unwrap();
+        params["retryOf"] = report["retryOf"].clone();
+        params["noTrash"] = json!("delete");
+        let result = s.execute(command, &params).unwrap();
+        assert_eq!(result["changedOriginals"], json!([id]), "{result}");
+        assert_eq!(result["removed"], 0, "{result}");
+        assert!(has(&s, id) && exists(&old) && exists(&new) && in_bin(&dir).is_empty());
+    }
+}
+
+#[test]
+fn a_journal_failure_preserves_the_erase_outcome_after_a_later_save() {
+    for bulk in [false, true] {
+        let dir = Scratch::new("erase-journal-failure");
+        let store = super::persist::Flaky::default();
+        let mut s = super::persist::open(&store, false);
+        s.trash = bin(&dir);
+        let path = dir.file("nas/a.jpg", "A");
+        let id = add(&mut s, &path);
+        let (command, params) = if bulk {
+            run(&mut s, "photo.delete", &[id], json!({})).unwrap();
+            ("library.emptyRecentlyDeleted", json!({"files": "trash", "noTrash": "delete"}))
+        } else {
+            ("photo.trashFiles", json!({"id": id, "noTrash": "delete"}))
+        };
+        s.persist().unwrap();
+        store.set_failing(true);
+        let error = s.execute(command, &params).unwrap_err();
+        assert!(matches!(error, crate::EngineError::NotSaved(_)), "{error}");
+        assert!(error.to_string().contains("library.lastFailedTrashCommit"), "{error}");
+        assert!(!exists(&path) && !has(&s, id));
+        store.set_failing(false);
+        s.persist().unwrap();
+        let report = s.execute("library.lastFailedTrashCommit", &json!({})).unwrap();
+        assert_eq!(report, json!([{"id": id, "path": path, "recordRemoved": true}]));
+    }
 }

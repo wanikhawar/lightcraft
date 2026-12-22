@@ -198,6 +198,11 @@ impl Trashed {
     pub(crate) fn has_known_location(&self) -> bool {
         matches!(self.now, Whereabouts::At { .. })
     }
+
+    pub(crate) fn record_restored(&self, aliases: &[PathBuf], back: &mut Vec<PathBuf>) {
+        back.push(self.from.clone());
+        back.extend(aliases.iter().filter(|alias| crate::walk::same_link(&self.from, alias)).cloned());
+    }
 }
 
 /// What became of a file `photo.trashFiles` took.
@@ -440,8 +445,7 @@ impl Undone {
                 };
                 match put {
                     Ok(()) => {
-                        back.push(t.from.clone());
-                        back.extend(aliases.iter().filter(|alias| crate::walk::same_link(&t.from, alias)).cloned());
+                        t.record_restored(aliases, back);
                         return Place::Back(Restored::at(&t.from));
                     }
                     Err(e) => {
@@ -550,9 +554,20 @@ impl TrashStep {
                 let (mut undone, mut back, mut returned) = (Undone::default(), Vec::new(), Vec::with_capacity(list.len()));
                 for taken in list {
                     let original = undone.put(&taken.original, bin, &taken.aliases, &mut back);
+                    // A file left in place by an earlier step may have been replaced since.
+                    let original_back = match taken.original.now {
+                        Whereabouts::InPlace { .. } => original.verified_at_destination(),
+                        _ => matches!(&original, Place::Back(_)),
+                    };
                     let mut sidecars = Vec::with_capacity(taken.sidecars.len());
                     for t in &taken.sidecars {
-                        sidecars.push(undone.put(t, bin, &[], &mut back));
+                        if t.has_known_location() && !original_back {
+                            undone.failed += 1;
+                            undone.why.get_or_insert_with(|| "the original is missing, changed or unverifiable".into());
+                            sidecars.push(Place::Out(t.clone()));
+                        } else {
+                            sidecars.push(undone.put(t, bin, &[], &mut back));
+                        }
                     }
                     returned.push(Returned { original, sidecars, aliases: taken.aliases.clone() });
                 }

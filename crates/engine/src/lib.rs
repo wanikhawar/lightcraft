@@ -587,7 +587,7 @@ pub struct Session {
     pub(crate) pending_sidecar_repairs: Vec<rename::SidecarMove>,
     /// File restores that no longer have a matching undo or redo step.
     pending_trash_restores: Vec<trash_job::TrashRecovery>,
-    /// Irreversible outcomes of the most recent rejected Trash commit in this session.
+    /// Irreversible outcomes of the most recent failed Trash commit or journal append.
     last_failed_trash_commit: Vec<Value>,
     /// Reports and original-file evidence for files awaiting erase consent in this library.
     trash_retry_survey: Option<trash_job::TrashRetryReports>,
@@ -1205,11 +1205,23 @@ impl Session {
             // persistence trouble (a failed compaction, an older queued change still unwritten by
             // a command that changed nothing) doesn't fail the command; `library.info` reports it.
             let produced = self.pending_log.len() > log_start;
-            if let Err(e @ EngineError::NotSaved(_)) = self.persist()
+            if let Err(EngineError::NotSaved(mut reason)) = self.persist()
                 && produced
-                && r.is_ok()
+                && let Ok(result) = &mut r
             {
-                return Err(e);
+                // The catalog accepted the removal, but automation will only receive the
+                // save error. Preserve the irreversible outcomes before dropping the result.
+                if matches!(id, "photo.trashFiles" | "library.emptyRecentlyDeleted") {
+                    self.last_failed_trash_commit =
+                        result.get_mut("erasedOriginals").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
+                    if !self.last_failed_trash_commit.is_empty() {
+                        reason.push_str(&format!(
+                            " ({} permanently erased, see library.lastFailedTrashCommit)",
+                            trash::files(self.last_failed_trash_commit.len())
+                        ));
+                    }
+                }
+                return Err(EngineError::NotSaved(reason));
             }
         }
         r
