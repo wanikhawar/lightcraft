@@ -13,6 +13,7 @@ jobs:
       - name: Compare cached preview renders
         env:
           RAYON_NUM_THREADS: 2
+          LIGHTCRAFT_PROFILE: "1"
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
         run: |
