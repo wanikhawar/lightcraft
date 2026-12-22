@@ -12,6 +12,9 @@
   selected photo's record can be removed without appearing in `noTrash`. Passing `"noTrash": "delete"`
   explicitly allows permanent erasure on those disks. Undo can restore the library records and recover
   files still available in the Trash. It cannot recover erased files.
+- On disks where LightCraft cannot check Trash availability in advance, even a first call with
+  `"noTrash": "delete"` can leave the file in place and return its ID in `noTrash`. Review the
+  reported photos before sending a second request with `retryOf`.
 - To retry `photo.trashFiles`, pass the approved photo IDs in `ids` together with the report's
   `retryOf` value and `"noTrash": "delete"`. The report does not select the photos for you.
 - For Empty Recently Deleted, pass `retryOf` with `"files": "trash"` and `"noTrash": "delete"` to
@@ -26,12 +29,16 @@
   again. If a new edit discarded Redo, or a failed command left a restore pending outside history,
   clear the obstruction and run `library.retryTrashRestores` in the same session. A pending XMP
   sidecar stays in the Trash until the retry can verify the original at its old path.
+- If the destination is on another volume or the disk supports neither exclusive rename nor hard
+  links, automatic restore may fail. Check the destination and restore the file manually from the
+  system Trash. LightCraft leaves the file there to avoid overwriting another file.
 - Restore requests do not survive a restart. After an interruption, check the system Trash for missing
   originals and sidecars and put them back manually before repeating cleanup.
 - Keep other programs from changing files during permanent deletion. The identity check and removal
   are separate operations. If catalog removal or saving fails after erasure, check the
   affected originals. `library.lastFailedTrashCommit` lists their IDs, paths and whether each record
-  was removed in memory. Neither Undo nor the system Trash can recover permanently erased files.
+  was removed in memory. Check the report before closing or switching libraries. Neither
+  Undo nor the system Trash can recover permanently erased files.
 - An external disk can use its own Trash even when the home Trash cannot be created. Moving files to
   the Trash is unavailable on Windows and in the browser.
 

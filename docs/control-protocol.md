@@ -297,7 +297,8 @@ are refused. Esc puts the picked gradient down. `mask.add` and `mask.addComponen
 
 Both commands immediately move eligible files. If the result lists IDs in `noTrash`, keep the
 accompanying `retryOf` string with that list. After approval, pass both `"noTrash": "delete"` and
-the returned `retryOf` string.
+the returned `retryOf` string. Omit `retryOf` on an initial request. An explicit `null` is rejected
+so a missing retry token cannot silently broaden the request to the entire bin or current selection.
 
 - `photo.trashFiles` uses `ids` first, then `id`, then the current selection (or the active photo
   if the selection is empty). This order applies with or without `retryOf`. The report limits
@@ -319,7 +320,8 @@ the catalog and the original paths before repeating a request. A new session can
 session's restore queue. Use the system Trash to put back missing originals and XMP sidecars while
 they are still available. Permanent erasure cannot be undone. If a journal write fails after
 erasure, call `library.lastFailedTrashCommit` in the same session for the erased paths and IDs.
-`recordRemoved` describes the in-memory catalog at the time of failure.
+`recordRemoved` describes the in-memory catalog at the time of failure. Closing or switching
+libraries clears the report.
 
 ### When the library can't be saved
 

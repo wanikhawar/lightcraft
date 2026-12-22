@@ -2129,8 +2129,10 @@ fn invalid_membership_is_rejected_before_an_irreversible_erase() {
 fn a_rejected_catalog_commit_identifies_the_erased_original() {
     const C: &str = "photo.trashFiles";
     let dir = Scratch::new("erase-commit-failure");
+    let other = Scratch::new("erase-commit-other-library");
     let path = dir.file("nas/lost.jpg", "A");
     let mut s = session(&dir);
+    s.open_library(&dir.0, false).unwrap();
     let id = PhotoId(add(&mut s, &path));
     let cancel = AtomicBool::new(false);
     let plan = TrashPlan::new(&s, &[id], C).unwrap();
@@ -2142,6 +2144,9 @@ fn a_rejected_catalog_commit_identifies_the_erased_original() {
     assert!(error.contains("commit rejected") && error.contains("lost.jpg") && error.contains(&format!("photo {}", id.0)), "{error}");
     let report = s.execute("library.lastFailedTrashCommit", &json!({})).unwrap();
     assert_eq!(report, json!([{"id": id.0, "path": path, "recordRemoved": false}]));
+
+    s.switch_library(&other.0).unwrap();
+    assert_eq!(s.execute("library.lastFailedTrashCommit", &json!({})).unwrap(), json!([]));
 }
 
 #[test]
@@ -2972,5 +2977,8 @@ fn a_journal_failure_preserves_the_erase_outcome_after_a_later_save() {
         s.persist().unwrap();
         let report = s.execute("library.lastFailedTrashCommit", &json!({})).unwrap();
         assert_eq!(report, json!([{"id": id, "path": path, "recordRemoved": true}]));
+
+        s.close_library().unwrap();
+        assert_eq!(s.execute("library.lastFailedTrashCommit", &json!({})).unwrap(), json!([]));
     }
 }
