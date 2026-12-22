@@ -1,0 +1,15 @@
+{"method": "engine.execute", "params": {"command": "view.theme", "params": {"theme": "silver"}}}
+{"method": "ui.settle", "params": {"timeoutMs": 20000}}
+{"method": "engine.execute", "params": {"command": "view.slideshow", "params": {"interval": 600}}}
+{"method": "ui.settle", "params": {"timeoutMs": 8000}}
+{"method": "ui.hoverWidget", "params": {"id": "slideshow:canvas", "fx": 0.3, "fy": 0.3}}
+{"method": "ui.hoverWidget", "params": {"id": "slideshow:canvas", "fx": 0.5, "fy": 0.3}}
+{"method": "ui.screenshot", "params": {"path": "shots/silver-rest.png"}}
+{"method": "ui.hoverWidget", "params": {"id": "slideshow:canvas", "fx": 0.3, "fy": 0.3}}
+{"method": "ui.hoverWidget", "params": {"id": "slideshow:canvas", "fx": 0.5, "fy": 0.3}}
+{"method": "ui.hoverWidget", "params": {"id": "icon:slideshowPlayPause"}}
+{"method": "ui.screenshot", "params": {"path": "shots/silver-hover.png"}}
+{"method": "ui.hoverWidget", "params": {"id": "slideshow:canvas", "fx": 0.3, "fy": 0.3}}
+{"method": "ui.hoverWidget", "params": {"id": "slideshow:canvas", "fx": 0.5, "fy": 0.3}}
+{"method": "ui.key", "params": {"key": "Tab"}}
+{"method": "ui.screenshot", "params": {"path": "shots/silver-focus.png"}}
