@@ -28,13 +28,38 @@ jobs:
           curl --fail --silent --show-error --location --retry 3 --max-time 180 "$2" -o "inputs/$1.ARW"
           echo "$3  inputs/$1.ARW" | sha256sum --check
         }
-        sample A7CR-M 'https://raw.pixls.us/getfile.php/7033/nice/Sony%20-%20ILCE-7CR%20-%20losseless%20compressed%20%284:3%29.ARW' 5bcba4acc52a5b902074581b4a2f5fb3c79ec56bd0fdc1746b9e2c0f9d3e9c88
-        sample RX1RM3-uncompressed 'https://raw.pixls.us/getfile.php/8544/nice/Sony%20-%20DSC-RX1RM3%20-%2014bit%20uncompressed%20%283:2%29.ARW' 6ef9956b343051748a6a16ba9ba7bd0d314a4ae0b4f8d8e2f1c13b4a1e50cfb8
-        sample RX1RM3-L 'https://raw.pixls.us/getfile.php/8545/nice/Sony%20-%20DSC-RX1RM3%20-%2014bit%20%284:3%29.ARW' 988fbc289c36a189f788a187732847509a2e819d8a9eaf0b841efc1c1360859b
-        sample RX1RM3-M 'https://raw.pixls.us/getfile.php/8546/nice/Sony%20-%20DSC-RX1RM3%20-%203:2.ARW' c06c5cf9caeabc225881355520649a0d834644c4d5047c39b9a6f203a409c9d4
-        sample RX1RM3-S 'https://raw.pixls.us/getfile.php/8547/nice/Sony%20-%20DSC-RX1RM3%20-%204:3.ARW' 0fbbc32e4e24faa3626027987bc1591faf5aec76b47c8f857464ee97be9c224a
-        sample RX1RM3-compressed 'https://raw.pixls.us/getfile.php/8548/nice/Sony%20-%20DSC-RX1RM3%20-%2014bit%20%283:2%29.ARW' 62708b41b6e223f5a6dbf93e17cb99bf5a936a42d4cedcd7cf963257b59d3a28
-
+        sample ILCE-7RM5-6233 'https://raw.pixls.us/getfile.php/6233/nice/Sony%20-%20ILCE-7RM5%20-%204:3.ARW' 6c30cd7121f790402f98099f3a4c90eeb7b9279c72dd1d20a2fcc64a6f8ac2f2
+        sample ILCE-7RM5-6234 'https://raw.pixls.us/getfile.php/6234/nice/Sony%20-%20ILCE-7RM5%20-%204:3.ARW' 036eb3875b4ab8823c22e0d01c3a2b13224584e98690f771a7f8001c16b6dff4
+        sample ILCE-7RM5-6238 'https://raw.pixls.us/getfile.php/6238/nice/Sony%20-%20ILCE-7RM5%20-%204:3.ARW' 5efa026e947825e0d246c9f56b4cac662bf203fdfce0e5e1f0f0f79c5b002ff0
+        sample ILCE-7M4-6930 'https://raw.pixls.us/getfile.php/6930/nice/Sony%20-%20ILCE-7M4%20-%204:3.ARW' d453005714327addd75bcb99c1c6223173dc92f2a59542d82e6761ef0e0e7571
+        sample ILCE-7M4-6931 'https://raw.pixls.us/getfile.php/6931/nice/Sony%20-%20ILCE-7M4%20-%204:3.ARW' cbbd0930c7d8706dff84c68a2004454266e6fd0d8354f5f76a106b5d776e0223
+        sample ILCE-7M4-6935 'https://raw.pixls.us/getfile.php/6935/nice/Sony%20-%20ILCE-7M4%20-%204:3.ARW' ac8a9ea9ac55eae5fd858addcd481df027903c8e8bb8a4eca180872f4a0a8d65
+        sample ILCE-7CR-7033 'https://raw.pixls.us/getfile.php/7033/nice/Sony%20-%20ILCE-7CR%20-%20losseless%20compressed%20%284:3%29.ARW' 5bcba4acc52a5b902074581b4a2f5fb3c79ec56bd0fdc1746b9e2c0f9d3e9c88
+        sample ILCE-7CR-7034 'https://raw.pixls.us/getfile.php/7034/nice/Sony%20-%20ILCE-7CR%20-%20losseless%20compressed%20%284:3%29.ARW' 21f61c98fd7671cd6057520a5afab3b4a12d139c7833ead5f782736dee2d6b9e
+        sample ILCE-7CR-7037 'https://raw.pixls.us/getfile.php/7037/nice/Sony%20-%20ILCE-7CR%20-%20losseless%20compressed%20%284:3%29.ARW' 25f243fd2dbf88f5be8c4cd21e4168ed6a750aa5d2898d346647251fd367e4cb
+        sample ILCE-9M3-7363 'https://raw.pixls.us/getfile.php/7363/nice/Sony%20-%20ILCE-9M3%20-%204:3.ARW' 43495d2190228ee66cf8a83bcd04beb369e72e036a8ca8afa84f4ffa251faf09
+        sample ILCE-9M3-7364 'https://raw.pixls.us/getfile.php/7364/nice/Sony%20-%20ILCE-9M3%20-%203:2.ARW' 3d9da593a027bdbf31589eb950b04be7ce3f3dc6105ca339c5b7702ffa7fefdd
+        sample ILCE-9M3-7368 'https://raw.pixls.us/getfile.php/7368/nice/Sony%20-%20ILCE-9M3%20-%2014bit%20%284:3%29.ARW' 4d6408879114f3bcc1ec4e944a76c384aa1289a5a39ed4ee6c9684092c7835f7
+        sample ILCE-9M3-7369 'https://raw.pixls.us/getfile.php/7369/nice/Sony%20-%20ILCE-9M3%20-%203:2.ARW' d94eb7a3014b9c64345125cb502e3ca209ae54b97f49e0b21893699f4395e544
+        sample ILCE-1M2-7829 'https://raw.pixls.us/getfile.php/7829/nice/Sony%20-%20ILCE-1M2%20-%20lossless%20%284:3%29.ARW' dfc66d4a6175378074bddf7deeb15f591083be1cb9fea1ccb7bac3c888db6e49
+        sample ILCE-1M2-7830 'https://raw.pixls.us/getfile.php/7830/nice/Sony%20-%20ILCE-1M2%20-%20lossless%20%283:2%29.ARW' 84a94ab4198077d19f697585c4425868fc05f00ff7ae3d661f25d0f94a0aea7c
+        sample ILCE-1M2-7834 'https://raw.pixls.us/getfile.php/7834/nice/Sony%20-%20ILCE-1M2%20-%20lossless%20%283:2%29.ARW' 006b477808b3edaaa41e58ce082653a36e544c4ddc0bfe1bc8a6ef39d93d8369
+        sample DSC-RX1RM3-8546 'https://raw.pixls.us/getfile.php/8546/nice/Sony%20-%20DSC-RX1RM3%20-%203:2.ARW' c06c5cf9caeabc225881355520649a0d834644c4d5047c39b9a6f203a409c9d4
+        sample DSC-RX1RM3-8547 'https://raw.pixls.us/getfile.php/8547/nice/Sony%20-%20DSC-RX1RM3%20-%204:3.ARW' 0fbbc32e4e24faa3626027987bc1591faf5aec76b47c8f857464ee97be9c224a
+        sample ILME-FX2-8810 'https://raw.pixls.us/getfile.php/8810/nice/Sony%20-%20ILME-FX2%20-%204:3.ARW' 96980e62b6819e104759c371d839c4c6fd0df7104c10e769292475a46e02e3e9
+        sample ILME-FX2-8811 'https://raw.pixls.us/getfile.php/8811/nice/Sony%20-%20ILME-FX2%20-%204:3.ARW' 582735361d972ff4e29d3dd998de992f51ca0a57657598e10c4b88f0bafc9b86
+        # Controlled variants of the hash-verified CC0 originals. Only change the red/blue
+        # denominators of 0x7039, keeping the original shot WB numerators and all pixels.
+        python3 - <<'PYTHON'
+        from pathlib import Path
+        import struct
+        for i,r,b in [(8546,1429,3576),(8547,3200,1280)]:
+            data=bytearray(Path(f'inputs/DSC-RX1RM3-{i}.ARW').read_bytes())
+            assert struct.unpack_from('<6I',data,144882)==(2447,2447,1024,1024,1781,1781)
+            struct.pack_into('<I',data,144886,r)
+            struct.pack_into('<I',data,144902,b)
+            Path(f'inputs/SIM-{i}.ARW').write_bytes(data)
+        PYTHON
         echo 'pub fn sony_test_starting_colour(raw: &mut lightcraft_raw::RawImage, bytes: &[u8]) { camera_preview::with_starting_colour(raw, bytes); }' >> crates/engine/src/lib.rs
         run_sample_set() {
           mkdir -p "results/$1"
@@ -42,9 +67,16 @@ jobs:
           for photo in inputs/*.ARW; do
             "${CARGO_TARGET_DIR:-target}/debug/examples/sony_real" "$photo" 2>&1 || echo "FAILED $photo"
           done | tee "results/$1/measurements.txt"
+          rm -f inputs/*.ARW.dng inputs/*.ARW.raw-writer.dng
           find inputs -type f ! -name '*.ARW' ! -name '*.dng' -exec mv -t "results/$1" {} +
         }
         run_sample_set pr
         git fetch --no-tags --depth=1 https://github.com/storytold/lightcraft.git 9e5b4b18486feef66517e8f6542a8c2524f16f12
         git restore --source=9e5b4b18486feef66517e8f6542a8c2524f16f12 --worktree apps/lightcraft-web/src/store.rs crates/engine/src/camera_preview.rs crates/engine/src/camera_preview/colour.rs crates/engine/src/files/tests.rs crates/engine/src/lens_profiles.rs crates/engine/src/media/source.rs crates/engine/src/smart.rs crates/engine/src/tests/dcp.rs crates/engine/src/tests/import.rs crates/lensdb/src/lib.rs crates/lensdb/src/tests.rs crates/raw/src/chart_table.rs crates/raw/src/convert.rs crates/raw/src/dcp.rs crates/raw/src/lib.rs crates/raw/src/spectral.rs
         run_sample_set main
+        cd results
+        for f in pr/*.ppm; do
+          if cmp -s "$f" "main/${f#pr/}"; then echo "IDENTICAL $f"; else echo "CHANGED $f"; fi
+        done | tee comparison.txt
+        if grep -q '^FAILED' */measurements.txt; then echo "::warning::Check individual file failures"; fi
+        find . -type f ! -name '*.txt' -delete
