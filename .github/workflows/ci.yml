@@ -18,11 +18,11 @@ jobs:
       packages: >-
         pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
         libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
-        libgl1-mesa-dev libdbus-1-dev
+        libgl1-mesa-dev libdbus-1-dev imagemagick fonts-dejavu-core
       command: |
         set -euo pipefail
         ulimit -s 32768
-        mkdir -p inputs results
+        mkdir -p inputs results/contact-sheets
         # CC0 Sony camera originals from raw.pixls.us. Verify the publisher's SHA-256 before decoding.
         sample() {
           curl --fail --silent --show-error --location --retry 3 --max-time 180 "$2" -o "inputs/$1.ARW"
@@ -62,21 +62,37 @@ jobs:
         PYTHON
         echo 'pub fn sony_test_starting_colour(raw: &mut lightcraft_raw::RawImage, bytes: &[u8]) { camera_preview::with_starting_colour(raw, bytes); }' >> crates/engine/src/lib.rs
         run_sample_set() {
-          mkdir -p "results/$1"
+          local ppm png
+          local -a pngs=()
+          mkdir -p "results/$1" "renders/$1"
           cargo build --locked -p lightcraft-engine --example sony_real
           for photo in inputs/*.ARW; do
             "${CARGO_TARGET_DIR:-target}/debug/examples/sony_real" "$photo" 2>&1 || echo "FAILED $photo"
           done | tee "results/$1/measurements.txt"
-          rm -f inputs/*.ARW.dng inputs/*.ARW.raw-writer.dng
-          find inputs -type f ! -name '*.ARW' ! -name '*.dng' -exec mv -t "results/$1" {} +
+          for ppm in inputs/*.ARW.ppm; do
+            [[ -f "$ppm" ]] || continue
+            png=${ppm##*/}
+            png="results/$1/${png%.ARW.ppm}.png"
+            convert "$ppm" -strip "PNG24:$png"
+            pngs+=("$png")
+            mv "$ppm" "renders/$1/"
+          done
+          rm -f inputs/*.ARW.dng inputs/*.ARW.raw-writer.dng inputs/*.ARW.camera.jpg
+          if (( ${#pngs[@]} )); then
+            montage -label '%t' "${pngs[@]}" -font DejaVu-Sans -pointsize 12 \
+              -tile 4x -geometry '160x110+6+6' "results/contact-sheets/$1.png"
+          fi
         }
         run_sample_set pr
         git fetch --no-tags --depth=1 https://github.com/storytold/lightcraft.git 9e5b4b18486feef66517e8f6542a8c2524f16f12
         git restore --source=9e5b4b18486feef66517e8f6542a8c2524f16f12 --worktree apps/lightcraft-web/src/store.rs crates/engine/src/camera_preview.rs crates/engine/src/camera_preview/colour.rs crates/engine/src/files/tests.rs crates/engine/src/lens_profiles.rs crates/engine/src/media/source.rs crates/engine/src/smart.rs crates/engine/src/tests/dcp.rs crates/engine/src/tests/import.rs crates/lensdb/src/lib.rs crates/lensdb/src/tests.rs crates/raw/src/chart_table.rs crates/raw/src/convert.rs crates/raw/src/dcp.rs crates/raw/src/lib.rs crates/raw/src/spectral.rs
         run_sample_set main
-        cd results
-        for f in pr/*.ppm; do
-          if cmp -s "$f" "main/${f#pr/}"; then echo "IDENTICAL $f"; else echo "CHANGED $f"; fi
-        done | tee comparison.txt
-        if grep -q '^FAILED' */measurements.txt; then echo "::warning::Check individual file failures"; fi
-        find . -type f ! -name '*.txt' -delete
+        (
+          cd renders
+          for f in pr/*.ppm; do
+            [[ -f "$f" ]] || continue
+            if cmp -s "$f" "main/${f#pr/}"; then echo "IDENTICAL $f"; else echo "CHANGED $f"; fi
+          done
+        ) | tee results/comparison.txt
+        if grep -q '^FAILED' results/*/measurements.txt; then echo "::warning::Check individual file failures"; fi
+        rm -f renders/{pr,main}/*.ppm
