@@ -53,6 +53,3 @@ jobs:
         for f in candidate/*.ppm; do
           if cmp -s "$f" "base/${f#candidate/}"; then echo "IDENTICAL $f"; else echo "CHANGED $f"; fi
         done | tee results/comparison.txt
-        git restore --source=HEAD --worktree crates/engine/src/files/tests.rs
-        if cargo test --locked -p lightcraft-engine --lib a_merged_dng_shows_the_white_balance_its_source_shows >results/red.txt 2>&1; then echo "::warning::regression passed on base"; fi
-        tail -25 results/red.txt

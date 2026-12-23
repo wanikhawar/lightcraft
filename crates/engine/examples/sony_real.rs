@@ -58,6 +58,11 @@ fn inspect_render(path: &Path, source: &Rgb32f, info: &SourceInfo) -> Result<(),
 
     settings.wb.mode = WbMode::Custom;
     settings.wb.scale = WbScale::Kelvin;
+    settings.wb.temp = 5500.;
+    settings.wb.tint = 10.;
+    let saved = DevelopSettings::from_json(&settings.to_json()).unwrap();
+    let custom = render(source, info, &saved, &request);
+    write_ppm(&output(path, ".custom.ppm"), &custom.image).unwrap();
     settings.wb.tint = info.as_shot_tint.clamp(-150., 150.);
     settings.wb.temp = (info.as_shot_temp + 50.).clamp(2000., 50000.);
     let small = render(source, info, &settings, &request);
