@@ -234,6 +234,15 @@ pub(crate) fn field_on(ui: &mut Ui, row: &Row<'_>, spoken: Option<&str>, kelvin:
     // draft or gesture state, so a replay could keep showing the row as it was before a right click.
     let engaged =
         ui.data(|data| data.get_temp::<Engaged>(id.with("engaged"))).is_some_and(|engaged| engaged.held || ui.rect_contains_pointer(engaged.rect));
+    if spec.id == "light.exposure" {
+        eprintln!(
+            "LC_EXPOSURE id={id:?} engaged={engaged} span={span} rate={scrub_rate} value={} real={} width={} pos={:?}",
+            row.value,
+            real(ui),
+            ui.available_width(),
+            ui.cursor().min
+        );
+    }
     let (_, record) = craft::ui::runtime::inspect::record(ui, row.record.unwrap_or_else(|| id.with("record")), |ui| {
         if engaged {
             let mut props = props;
@@ -766,6 +775,78 @@ mod memo_tests {
         for (panel, rect) in &seen[10..] {
             let rect = rect.expect("the replayed row registers its track");
             assert!(panel.contains_rect(rect), "{rect:?} outside {panel:?}");
+        }
+    }
+
+    #[test]
+    fn trace_5290() {
+        use crate::headless::Headless;
+        use crate::{LightcraftApp, Services};
+        use serde_json::json;
+        use std::time::Duration;
+
+        fn widget(h: &Headless, id: &str) -> Rect {
+            h.app.widgets.iter().find(|(name, _)| name == id).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("missing {id}"))
+        }
+
+        fn frame(h: &mut Headless, phase: &str, event: Option<egui::Event>) {
+            let input = format!("{event:?}");
+            h.events.extend(event);
+            let before = BUILDS.with(std::cell::Cell::get);
+            h.step();
+            let builds = BUILDS.with(std::cell::Cell::get) - before;
+            let rows = h.app.widgets.iter().filter(|(name, _)| name.starts_with("slider:")).count();
+            let pointer = h.view.ctx.input(|input| input.pointer.hover_pos());
+            let grid_y = h.app.grid_scroll;
+            eprintln!(
+                "trace_5290 view={:?} frame={} {phase} input={input} pointer={pointer:?} builds={builds} rows={rows} grid_y={grid_y:?}",
+                h.app.ui.view,
+                h.frames()
+            );
+        }
+
+        let services = Services { png: None, ..Default::default() };
+        let app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), services);
+        let mut h = Headless::new(app, [1200.0, 800.0], 1.0);
+        let first = h.app.session.visible_cloned()[0].0;
+        let selected = h.request("engine.execute", json!({"command":"library.select","params":{"ids":[first]}}), Duration::from_secs(20));
+        assert_eq!(selected["ok"], true, "{selected}");
+        for (view, label) in [("photoGrid", "grid"), ("photoGrid", "expanded"), ("detail", "loupe")] {
+            if label == "expanded" {
+                h.app.ui.open_sections = ["light", "color", "effects", "detail", "optics", "lensBlur", "calibration"].map(String::from).to_vec();
+            }
+            let result = h.request("ui.set", json!({"view": view, "right": "edit", "thumbSize": 480.0}), Duration::from_secs(20));
+            assert_eq!(result["ok"], true, "{result}");
+            h.events.push(egui::Event::PointerGone);
+            let settled = h.settle(Duration::from_secs(120));
+            let panel = widget(&h, "panel:right_panel");
+            eprintln!("LC_PANEL exposure={:?}", widget(&h, "slider:light.exposure"));
+            let canvas = if view == "photoGrid" { widget(&h, "grid:scroll") } else { h.app.canvas_rect.expect("loupe canvas") };
+            eprintln!("trace_5290 {label} warmup settled={settled} canvas={canvas:?} edit={panel:?}");
+            for _ in 0..4 {
+                frame(&mut h, "idle", None);
+            }
+            for dx in [-30.0, -10.0, 10.0, 30.0] {
+                let point = canvas.center() + egui::vec2(dx, 0.0);
+                assert!(canvas.contains(point) && !panel.contains(point), "motion must stay inside the canvas and outside Edit");
+                frame(&mut h, "move", Some(egui::Event::PointerMoved(point)));
+            }
+            for _ in 0..3 {
+                frame(&mut h, "stationary", None);
+            }
+            {
+                for dy in [-1.0, -1.0, 1.0, 1.0] {
+                    let wheel = egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: egui::vec2(0.0, dy),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    frame(&mut h, "wheel", Some(wheel));
+                    frame(&mut h, "after wheel", None);
+                }
+            }
         }
     }
 }

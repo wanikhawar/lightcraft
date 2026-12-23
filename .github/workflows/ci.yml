@@ -1,94 +1,67 @@
 name: CI
-
-# Quality gates for every push to main and every pull request, through the suite's shared gate
-# workflow in craft-common-actions: a lint leg runs `cargo xtask ci --lint` and four test legs run
-# `cargo xtask ci --shard k/4`, which together are `cargo xtask ci`. The lint leg is its own check
-# (`gate / lint (ubuntu-24.04)`), next to `gate / gate (ubuntu-24.04)` for the shards; the nightly
-# candidate policy requires both (.github/nightly-signing-policy.json). Test builds are stripped, and
-# main runs save a rolling cache of the compiled workspace crates that pull requests restore; the
-# nightly run builds cold from source instead, as a check on the restored state.
 on:
-  push:
-    branches: [main]
-  pull_request:
-    # `labeled` so adding `full-ci` reruns the gate in full; the job skips other labels.
-    types: [opened, synchronize, reopened, labeled]
-  schedule:
-    - cron: "37 3 * * *"
   workflow_dispatch:
-
 permissions:
   contents: read
-
-# A newer push to a PR branch cancels its older run; every push to main runs to the end. A label other
-# than `full-ci` gets a group of its own, so it cancels nothing.
-concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  gate:
-    if: github.event.action != 'labeled' || github.event.label.name == 'full-ci'
-    # cache-replace deletes the rolling cache entries the new one replaces, which needs actions: write.
-    # A job-level block replaces the defaults, so contents: read is repeated.
-    permissions:
-      contents: read
-      actions: write
-    # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
-    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
-    with:
-      # Same craft-fonts commit as release.yml.
-      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-      # The lint checks (fmt, clippy, heif, parity, layers, assets, roots, wasm) on their own leg, beside the tests.
-      lint-command: cargo xtask ci --lint
-      # The lint leg also runs gate.yml's unreached-Rust-files check: a PR fails when it adds a .rs file no mod,
-      # #[path] or include! reaches. `diff` (gate.yml's default) checks only the files the PR adds.
-      unreached-rs-mode: diff
-      # The tests in 4 shards: each runs the module paths xtask/shard-map.json gives it, and shard 4 runs every test
-      # the map doesn't list, so a new test always runs (xtask/src/shard.rs). Shard 1 also runs the doctests, the
-      # GPU probe and the translation-gaps report, which the map doesn't count. Measured on #5096's first run (cold
-      # lint cache): shards 20 / 30 / 23 / 22 min, of which 10-13 compiling; lint 28 min. Rebalance with
-      # `cargo xtask shard-map` when one shard's tests take over 1.5x the others' (allow for shard 1's extra work).
-      test-shards: 4
-      # Keep memory headroom: locally the full UI suite peaked at 14.61 GiB with four threads and 12.10 GiB with two.
-      # Pull requests (not `full-ci`, not `integration-*`) run `--affected`, against the merge commit's first
-      # parent, which the shallow checkout lacks until fetched. A failed fetch keeps the full shard.
-      shard-command: |
-        affected=()
-        if ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && !startsWith(github.head_ref, 'integration-') }}; then
-          if git fetch --no-tags --quiet --depth=2 origin "$GITHUB_SHA"; then
-            affected=(--affected --base HEAD^1)
-          else
-            echo "::warning::Could not fetch the PR base. Running the full shard."
-          fi
-        fi
-        RUST_TEST_THREADS=2 cargo xtask ci --shard "$GATE_SHARD/$GATE_SHARDS" "${affected[@]}"
-      # A cold build (no rolling entry to restore: the nightly run, a Cargo.lock or toolchain change) compiled for
-      # 26-33 min a shard on the fork, then ~17 min of tests; a hung test is still stopped well before the
-      # unsharded gate's 140.
-      timeout-minutes: 80
-      gate-timeout-minutes: 70
-      # xtask ci runs cargo test: the demo scene cache is per process, so nextest is slower here.
-      tools: ""
-      # Stripped test builds: binaries about a third the size, so the rolling cache entry below fits the
-      # repository's 10 GB Actions cache (older dependency-only entries use ~9.5 GB now and age out).
-      # Panics keep file:line; backtraces lose function names.
-      dev-strip: true
-      # CI only: drops Cargo.toml's line tables for the dev profile's workspace crates.
-      dev-debug: "0"
-      # The dependency cache also keeps the compiled workspace crates as one rolling entry, saved by shard 1 on
-      # main pushes and restored by every leg, so a PR rebuilds only the crates its diff touches.
-      cache-workspace-crates: true
-      # GB cap on the entry before compression; over it the largest test executables are dropped first.
-      cache-max-size: "6"
-      # The app binaries depend on nearly the whole workspace, so a cached copy is stale on any change. Not
-      # lightcraft-ui-egui's: dropping it made every PR leg in EffectCraft relink it.
-      cache-drop-executables: lightcraft lightcraft-cli lightcraft-web
-      # The saving leg deletes the entries its new one replaces, so old ones don't fill the 10 GB budget.
-      cache-replace: true
-      # The nightly run restores nothing and builds from source: a safety net for restored source mtimes.
-      cold-build: ${{ github.event_name == 'schedule' }}
-      packages: >-
-        pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
-        libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
-        libgl1-mesa-dev libdbus-1-dev
+  trace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: 0
+      RUST_BACKTRACE: 1
+      RUST_TEST_THREADS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/gate-setup@main
+        with:
+          craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          packages: >-
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
+            libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+            libgl1-mesa-dev libdbus-1-dev
+          targets: ""
+          tools: ""
+          dev-debug: line-tables-only
+          cache-version: v2
+          cache-job: ci-retry-tests
+          cache-save: false
+          writes: true
+      - name: Trace slider cache decisions in the pinned SDK
+        shell: bash
+        run: |
+          cargo fetch --locked --target x86_64-unknown-linux-gnu
+          cd "${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/craft-libs-*/ef61dfc/crates/ui-contract/src
+          python3 - <<'PY'
+          from pathlib import Path
+          def insert(file, marker, before):
+              path = Path(file)
+              s = path.read_text()
+              assert s.count(marker) == 1, marker
+              path.write_text(s.replace(marker, before + '\n' + marker))
+          insert('runtime/lazy.rs', '                    // A dragged widget of the run is read outside', '''
+                              eprintln!("LC_KEY {id:?} same={} busy={} blocked={} discard={} quiet={} focus={} routed={} inputs={:?}", settled.key==key, settled.engaged, facts.blocked, facts.discards, facts.quiet(now, edited.as_ref()), focused.within(&settled.record.focus, &settled.record.widgets)==settled.record.held, routed.len(), facts.inputs.generational().collect::<Vec<_>>());
+          ''')
+          insert('runtime/lazy.rs', '        if real && replays && settled.is_none()', '''
+                  eprintln!("LC_PLACE {id:?} replay={} placed={}", replays, settled.is_some());
+          ''')
+          insert('runtime/lazy.rs', '    if pressed(ctx, settled.place.layer', '''
+              eprintln!("LC_CHECK {id:?} pointer={} moved={} ended={} changed={:?}",pointer_reaches(ctx,&settled,shown,shift.offset,&holes), moved(ctx,&settled,views),crate::runtime::memory::ended_since(ctx,&settled.record.facts.owners,settled.lives),settled.record.facts.inputs.generational().filter(|i|inputs::generation(ctx,*i)!=settled.seen[*i as usize]).collect::<Vec<_>>());
+          ''')
+          insert('runtime/replay.rs','    crate::runtime::layout_memory::note_sensed(ctx, input);','''
+              if matches!(input, Input::Pointer) && any_open() {
+                  static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                  if COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+                      eprintln!("LC_POINTER {}", std::backtrace::Backtrace::force_capture());
+                  }
+              }
+          ''')
+          PY
+          cd "$GITHUB_WORKSPACE"
+          cargo clean -p craft-ui-contract
+          export RUST_BACKTRACE=0
+          cargo test --locked -p lightcraft-ui-egui --lib trace_5290 -- --nocapture 2>&1 | tee "$RUNNER_TEMP/trace" | grep -vE 'LC_(KEY|PLACE|CHECK)'
+          grep -E 'LC_(KEY|PLACE|CHECK)' "$RUNNER_TEMP/trace" | sed -E 's/LC_([A-Z]+) .* (same=|replay=|pointer=)/LC_\1 \2/' | sort | uniq -c | sort -rn | head -50 || true
+          grep -E "LC_(KEY|PLACE|CHECK)" "$RUNNER_TEMP/trace" | tail -9 || true
