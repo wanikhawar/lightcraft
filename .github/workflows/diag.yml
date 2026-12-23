@@ -1,0 +1,33 @@
+name: diag-6664
+on:
+  push:
+    branches: ["ci/6664-diag"]
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/gate-setup@main
+        with:
+          craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          packages: >-
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
+            libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+            libgl1-mesa-dev libdbus-1-dev
+          targets: ""
+          tools: ""
+          dev-debug: line-tables-only
+          cache-version: v2
+          cache-job: diag
+          cache-save: false
+          writes: false
+      - run: cargo test -p lightcraft-ui-egui --lib diag_6664 -- --nocapture 2>&1 | tee out.log | grep -vE "^DIAG [MR]"; test ${PIPESTATUS[0]} -eq 0
+      - if: always()
+        run: awk '/^DIAGCASE/{p=1} p; /^DIAGEND/{p=0}' out.log

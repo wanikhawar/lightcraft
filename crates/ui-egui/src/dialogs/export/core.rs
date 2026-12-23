@@ -16,6 +16,25 @@ use super::{LightcraftApp, Tokens, export_dialog_params, export_size, preset_lzw
 use crate::dialogs::frame::trailing_button_row;
 use crate::state::Dialog;
 
+/// DIAG
+fn probe(ui: &egui::Ui, tag: &str) {
+    let m = craft::ui::runtime::measure::active(ui.ctx());
+    let top = egui::Id::unique("diag-top");
+    let y = ui.cursor().top();
+    if tag == "start" {
+        ui.data_mut(|d| d.insert_temp(top, y));
+    }
+    let t = ui.data(|d| d.get_temp::<f32>(top)).unwrap_or(0.0);
+    eprintln!(
+        "DIAG {} {tag} y={:.2} avail={:.2} max={:.2} clip={:?}",
+        if m { "M" } else { "R" },
+        y - t,
+        ui.available_width(),
+        ui.max_rect().width(),
+        ui.clip_rect()
+    );
+}
+
 /// Never publish automation hits from a speculative layout pass.
 fn register(id: impl Into<String>, response: &egui::Response) {
     if !craft::ui::runtime::measure::active(&response.ctx) {
@@ -179,21 +198,28 @@ pub(super) fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: 
         ui.disable();
     }
     let Dialog::Export { opts, full_size, resize, preset_name, limit_kb, dir, photos } = dlg else { return };
+    probe(ui, "start");
     let n = photos.as_ref().map_or_else(|| app.session.selection.ids.len().max(1), |(_, ids)| ids.len());
     ui.label(egui::RichText::new(crate::i18n::tr_format!("{n} photo{}", if n == 1 { "" } else { "s" }, n = n)).color(t.text_dim));
     export_preset_row(app, ui, opts, full_size, resize, limit_kb);
+    probe(ui, "preset");
     ui.add_space(gap.row);
     export_format_rows(ui, t, opts);
+    probe(ui, "format");
     export_color_rows(ui, t, opts);
+    probe(ui, "color");
     export_quality_rows(ui, t, opts, limit_kb);
+    probe(ui, "quality");
     if opts.format.is_rendered() {
         export_size(ui, full_size, resize, &mut opts.ppi);
+        probe(ui, "size");
         let held = photos.as_ref().map(|(_, ids)| ids.as_slice());
         if opts.format == lightcraft_engine::export::ExportFormat::Jpeg && *limit_kb > 0 && size_limit_tight(app, held, *full_size, resize, *limit_kb)
         {
             export_limit_warning(ui, t);
         }
         export_output_rows(app, ui, opts, (!*full_size).then_some(*resize), held);
+        probe(ui, "output");
     } else {
         // an original, or a DNG of it, still leaves its location out when this is on (and is refused
         // when its file holds one): the setting stays in view, so it can be seen and turned off
@@ -201,8 +227,11 @@ pub(super) fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: 
     }
     ui.add_space(gap.row);
     export_naming_rows(ui, opts);
+    probe(ui, "naming");
     export_destination_rows(app, ui, t, opts, dir);
+    probe(ui, "dest");
     export_save_preset_row(app, ui, opts, *full_size, resize, *limit_kb, preset_name);
+    probe(ui, "save");
 }
 
 /// Export dialog: load a built-in or saved set of options.
@@ -441,6 +470,7 @@ fn export_output_rows(
             check(ui, "check:exportFilmCameraAsExif", "Film camera and lens in Exif", &mut opts.film_camera_as_exif);
         }
     });
+    probe(ui, "checks");
     export_watermark(app, ui, opts, resize, photos);
 }
 
@@ -486,6 +516,7 @@ fn export_watermark(
         && let Some(id) = photos.map_or_else(|| first_export_photo(app, ui), |ids| ids.first().copied())
     {
         watermark_preview(app, ui, opts, resize, id);
+        probe(ui, "preview");
     }
     if let Some(wm) = &mut opts.watermark {
         // text, or a graphic (a logo with transparency)
@@ -523,8 +554,10 @@ fn export_watermark(
                 &mut wm.vertical,
             );
             watermark_text(ui, wm);
+            probe(ui, "wmtext");
         }
         choices(ui, "Position", "exportWmAnchor", &WM_POSITIONS, &mut wm.anchor);
+        probe(ui, "anchor");
         choices(ui, "Rotate", "exportWmRotation", &[(0u16, "0°"), (90, "90°"), (180, "180°"), (270, "270°")], &mut wm.rotation);
         let mut size = wm.size as f64 * 100.0;
         if !graphic && num(ui, &WM_SIZE, &mut size) {
@@ -672,6 +705,7 @@ fn export_naming_rows(ui: &mut egui::Ui, opts: &mut ExportOptions) {
         }
     }
     crate::import::unknown_tags_warning(ui, &opts.naming);
+    probe(ui, "unknown");
     if opts.naming.contains("{seq") {
         let mut v = opts.start_number as f64;
         if num(ui, &START_NUMBER, &mut v) {
@@ -739,6 +773,7 @@ fn export_destination_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Token
         });
     });
     export_subfolder_warning_row(app, ui, t, opts);
+    probe(ui, "subfolder");
     use lightcraft_engine::export::Conflict as K;
     choices(ui, "If file exists", "exportConflict", &[(K::Unique, "Add number"), (K::Overwrite, "Overwrite"), (K::Skip, "Skip")], &mut opts.conflict);
     export_apple_photos_rows(ui, t, opts);

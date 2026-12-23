@@ -255,3 +255,33 @@ fn about_opens_again_after_ok_closed_it() {
         assert_eq!(h.app.session.active(), Some(photo), "grid clicks work after OK");
     }
 }
+
+#[test]
+fn diag_6664() {
+    for (size, on) in [([800.0, 600.0], true), ([800.0, 600.0], false), ([1100.0, 700.0], true), ([1366.0, 690.0], true)] {
+        let mut h = export_dialog(size);
+        if on {
+            if let Some(crate::state::Dialog::Export { opts, .. }) = &mut h.app.ui.dialog {
+                opts.watermark = Some(lightcraft_engine::export::Watermark { text: "x".into(), ..Default::default() });
+            }
+            assert!(h.step_until(T, |h| h.app.widgets.iter().any(|(w, _)| w == "image:exportWatermarkPreview")));
+        }
+        h.settle(T);
+        let dialog = rect(&h, "dialog:window");
+        h.request("ui.move", json!({"x": dialog.center().x, "y": dialog.center().y}), T);
+        for _ in 0..20 {
+            h.request("ui.scroll", json!({"dy": -2000.0}), T);
+            h.step();
+        }
+        h.settle(T);
+        eprintln!("DIAGCASE {size:?} wm={on}");
+        h.step();
+        eprintln!(
+            "DIAGEND dialog={:?} save={:?} name={:?} ok={:?}",
+            rect(&h, "dialog:window"),
+            rect(&h, "button:exportSavePreset"),
+            rect(&h, "field:exportPresetName"),
+            rect(&h, "button:dialogOk")
+        );
+    }
+}
