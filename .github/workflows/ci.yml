@@ -36,32 +36,22 @@ jobs:
           cd "${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/craft-libs-*/ef61dfc/crates/ui-contract/src
           python3 - <<'PY'
           from pathlib import Path
-          def insert(file, marker, before):
-              path = Path(file)
-              s = path.read_text()
-              assert s.count(marker) == 1, marker
-              path.write_text(s.replace(marker, before + '\n' + marker))
-          insert('runtime/lazy.rs', '                    // A dragged widget of the run is read outside', '''
-                              eprintln!("LC_KEY {id:?} same={} busy={} blocked={} discard={} quiet={} focus={} routed={} inputs={:?}", settled.key==key, settled.engaged, facts.blocked, facts.discards, facts.quiet(now, edited.as_ref()), focused.within(&settled.record.focus, &settled.record.widgets)==settled.record.held, routed.len(), facts.inputs.generational().collect::<Vec<_>>());
-          ''')
-          insert('runtime/lazy.rs', '        if real && replays && settled.is_none()', '''
-                  eprintln!("LC_PLACE {id:?} replay={} placed={}", replays, settled.is_some());
-          ''')
-          insert('runtime/lazy.rs', '    if pressed(ctx, settled.place.layer', '''
-              eprintln!("LC_CHECK {id:?} pointer={} moved={} ended={} changed={:?}",pointer_reaches(ctx,&settled,shown,shift.offset,&holes), moved(ctx,&settled,views),crate::runtime::memory::ended_since(ctx,&settled.record.facts.owners,settled.lives),settled.record.facts.inputs.generational().filter(|i|inputs::generation(ctx,*i)!=settled.seen[*i as usize]).collect::<Vec<_>>());
-          ''')
-          insert('runtime/replay.rs','    crate::runtime::layout_memory::note_sensed(ctx, input);','''
-              if matches!(input, Input::Pointer) && any_open() {
-                  static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                  if COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
-                      eprintln!("LC_POINTER {}", std::backtrace::Backtrace::force_capture());
-                  }
-              }
-          ''')
+          view = Path('contract/memo_view.rs')
+          key = 'key.write(&[u8::from(crate::runtime::inspect::recording(ctx))]);'
+          assert view.read_text().count(key) == 1
+          view.write_text(view.read_text().replace(key, """
+                  let recording = crate::runtime::inspect::recording(ctx);
+                  let measuring = crate::runtime::measure::active(ctx);
+                  let is_row = std::any::type_name::<P>().contains("slider::RowProps");
+                  let probe = is_row && measuring && std::env::var_os("TRACE_INSPECT_BIT").is_some();
+                  key.write(&[u8::from(recording || probe)]);
+          """))
           PY
           cd "$GITHUB_WORKSPACE"
           cargo clean -p craft-ui-contract
-          export RUST_BACKTRACE=0
-          cargo test --locked -p lightcraft-ui-egui --lib trace_5290 -- --nocapture 2>&1 | tee "$RUNNER_TEMP/trace" | grep -vE 'LC_(KEY|PLACE|CHECK)'
-          grep -E 'LC_(KEY|PLACE|CHECK)' "$RUNNER_TEMP/trace" | sed -E 's/LC_([A-Z]+) .* (same=|replay=|pointer=)/LC_\1 \2/' | sort | uniq -c | sort -rn | head -50 || true
-          grep -E "LC_(KEY|PLACE|CHECK)" "$RUNNER_TEMP/trace" | tail -9 || true
+          for mode in baseline inspection_bit hosted; do
+            echo "CASE $mode"
+            if [[ "$mode" == inspection_bit ]]; then export TRACE_INSPECT_BIT=1; else unset TRACE_INSPECT_BIT; fi
+            if [[ "$mode" == hosted ]]; then export TRACE_HOST=1; fi
+            cargo test --locked -p lightcraft-ui-egui --lib trace_5290 -- --nocapture
+          done

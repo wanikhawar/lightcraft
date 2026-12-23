@@ -234,15 +234,6 @@ pub(crate) fn field_on(ui: &mut Ui, row: &Row<'_>, spoken: Option<&str>, kelvin:
     // draft or gesture state, so a replay could keep showing the row as it was before a right click.
     let engaged =
         ui.data(|data| data.get_temp::<Engaged>(id.with("engaged"))).is_some_and(|engaged| engaged.held || ui.rect_contains_pointer(engaged.rect));
-    if spec.id == "light.exposure" {
-        eprintln!(
-            "LC_EXPOSURE id={id:?} engaged={engaged} span={span} rate={scrub_rate} value={} real={} width={} pos={:?}",
-            row.value,
-            real(ui),
-            ui.available_width(),
-            ui.cursor().min
-        );
-    }
     let (_, record) = craft::ui::runtime::inspect::record(ui, row.record.unwrap_or_else(|| id.with("record")), |ui| {
         if engaged {
             let mut props = props;
@@ -295,7 +286,17 @@ pub(crate) fn field_on(ui: &mut Ui, row: &Row<'_>, spoken: Option<&str>, kelvin:
 /// The framework row for `props`, with LightCraft's steps, grammar, track and automation names.
 fn show_row(props: &mut RowProps<'_>, ui: &mut Ui) {
     #[cfg(test)]
-    BUILDS.with(|builds| builds.set(builds.get() + 1));
+    BUILDS.with(|builds| {
+        builds.set(builds.get() + 1);
+        if props.spec.id == "light.exposure" {
+            eprintln!(
+                "LC_BUILD measuring={} sizing={} pass={}",
+                craft::ui::runtime::measure::active(ui.ctx()),
+                ui.is_sizing_pass(),
+                ui.ctx().cumulative_pass_nr()
+            );
+        }
+    });
     let spec = &props.spec;
     let number_spec = props.spec;
     let nudge = super::nudge_unit(spec);
