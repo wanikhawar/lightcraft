@@ -25,9 +25,15 @@ jobs:
           tools: ""
           dev-debug: line-tables-only
           cache-version: v2
-          cache-job: diag
+          cache-job: gate-crates
+          cache-workspace-crates: true
           cache-save: false
           writes: false
-      - run: cargo test -p lightcraft-ui-egui --lib diag_6664 -- --nocapture 2>&1 | tee out.log | grep -vE "^DIAG [MR]"; test ${PIPESTATUS[0]} -eq 0
-      - if: always()
-        run: awk '/^DIAGCASE/{p=1} p; /^DIAGEND/{p=0}' out.log
+      - run: |
+          cargo test --workspace --lib --bins --tests --no-run
+          cargo test --workspace --lib diag_6664 -- --nocapture > out.log 2>&1; r=$?
+          # each distinct line once per case
+          awk '/^DIAGNEW/{delete seen} /^DIAG/ && !seen[$0]++' out.log
+          grep -E "panicked|diag_6664|^error" out.log
+          exit $r
+        shell: bash {0}

@@ -659,7 +659,16 @@ fn shell(app: &mut LightcraftApp, host: &mut egui::Ui, blocked: bool) {
             }
             ui.spacing_mut().item_spacing.y = craft::ui::runtime::env::Env::of(ui).tokens.space.gap.item;
             // (the import review and Print size their own lists to the dialog)
+            eprintln!(
+                "DIAG {} OPEN top={:.2} min={:?} clip={:?} spacing={:?}",
+                if real { "R" } else { "M" },
+                ui.cursor().top(),
+                ui.min_rect(),
+                ui.clip_rect(),
+                ui.spacing().item_spacing
+            );
             fit_lists(ui, !import && !print, body_max, |ui| dialog_content(app, ui, &t, body_max, &mut confirm, &mut close, &mut dlg));
+            eprintln!("DIAG {} CLOSE min={:?} h={:.2}", if real { "R" } else { "M" }, ui.min_rect(), ui.min_rect().height());
             if import {
                 crate::import::note_dialog_bottom(ui);
             }

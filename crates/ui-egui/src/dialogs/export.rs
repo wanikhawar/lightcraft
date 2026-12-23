@@ -120,6 +120,7 @@ pub(super) fn watermark_preview(
             Some((.., tex)) => tex.size_vec2().y * width / tex.size_vec2().x.max(1.0),
             None => ui.text_style_height(&egui::TextStyle::Body),
         };
+        eprintln!("DIAG M PREVIEW w={width:.2} h={height:.2} tex={:?}", ui.ctx().data(|d| d.get_temp::<Shown>(shown_id)).map(|s| s.4.size()));
         ui.allocate_space(egui::vec2(width, height));
         return;
     }
@@ -229,6 +230,7 @@ pub(super) fn watermark_preview(
     };
     let size = tex.size_vec2();
     let scale = ui.available_width() / size.x.max(1.0);
+    eprintln!("DIAG R PREVIEW w={:.2} h={:.2} tex={:?}", ui.available_width(), size.y * scale, tex.size());
     let r = ui.vertical_centered(|ui| ui.add(egui::Image::new((tex.id(), size * scale)))).inner;
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
     crate::widgets::register(ui, "image:exportWatermarkPreview", r.rect);

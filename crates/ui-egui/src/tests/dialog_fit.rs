@@ -259,8 +259,10 @@ fn about_opens_again_after_ok_closed_it() {
 #[test]
 fn diag_6664() {
     for (size, on) in [([800.0, 600.0], true), ([800.0, 600.0], false), ([1100.0, 700.0], true), ([1366.0, 690.0], true)] {
+        eprintln!("DIAGNEW {size:?} wm={on}");
         let mut h = export_dialog(size);
         if on {
+            eprintln!("DIAGON");
             if let Some(crate::state::Dialog::Export { opts, .. }) = &mut h.app.ui.dialog {
                 opts.watermark = Some(lightcraft_engine::export::Watermark { text: "x".into(), ..Default::default() });
             }
