@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### The Keyword List follows a keyword renamed in the sidebar
+- Renaming a keyword from the left panel's Keywords section (right-click → **Rename Keyword…**) left the Keyword
+  List in the right panel on the old name: the renamed level folded shut, nothing was picked any more, **−** went
+  grey and **+** no longer offered to put the new keyword inside the picked one. Now the pick and the open levels
+  move with the keyword, as they do when it is renamed in the Keyword List itself.
+
 ### Drag over the photo to pick a range of colours
 - With a Color Range mask's eyedropper, drag a rectangle over the photo to pick the colours under it, up to eight at
   a time. A click still picks one colour, ⇧ adds to the samples (a ⇧-drag leaves out colours already picked), and Esc
@@ -73,6 +79,11 @@
   Luminance. Its tint already showed on photos imported with one, but the panel had no way to see or change it. A dot on
   the tab marks a photo whose Global saturation or luminance is not zero, and an eye-off mark on it shows while the
   Global eye hides that wheel for viewing, so the tab says so from 3-Way too (issue #6521).
+
+### `lightcraft-cli merge` stops when a file can't be read
+- `lightcraft-cli merge hdr`, `panorama` and `hdr-panorama` now stop with an error that names each file that could
+  not be read, and write nothing. Before, they merged the files that were left and reported success, so a bracket
+  or panorama could be missing a frame without a word. `hdr-batch` is unchanged.
 
 ### Edit In opens the copies it made when a later photo fails
 - When Edit In ran on several photos and one of them could not get its copy (a full disk, a file that is gone), the
