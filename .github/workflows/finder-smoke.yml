@@ -38,7 +38,7 @@ jobs:
         with:
           toolchain: stable
           targets: x86_64-apple-darwin
-      - name: Build and package the exact candidate
+      - name: Build the candidate with local diagnostic traces
         id: prepare
         env:
           CARGO_INCREMENTAL: '0'
@@ -51,6 +51,23 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
           test "$(uname -m)" = x86_64
           export LIGHTCRAFT_BUILD_SHA="$EXPECTED_COMMIT"
+          python3 - <<'TRACE'
+          from pathlib import Path
+          p = Path("apps/lightcraft/src/finder.rs")
+          s = p.read_text().replace('if let Some(ctx) = repaint.get() {', 'log::info!("Finder wake"); if let Some(ctx) = repaint.get() {')
+          s = s.replace('let found = super::launch_imports(&paths);', 'log::info!("Finder batch {paths:?}"); let found = super::launch_imports(&paths);')
+          s = s.replace('let holds_files = library_problem::holds_drops(app);', '''let holds_files = library_problem::holds_drops(app);
+              static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+              let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+              if n < 10 || n % 25 == 0 {log::info!("Finder dispatch {n}: library={} switch={} notice={} dialog={} lr={} modal={} holds={}", library_problem::blocks_file_drops(app), library_open::blocks_input(app), notices::blocks_input(app), app.ui.dialog.is_some(), app.lightroom.is_some(), any_open(ctx, OpenFilter::Modal), holds_files);}''')
+          s = s.replace('app.waiting_import.files.extend(files);', 'log::info!("Queueing {files:?}"); app.waiting_import.files.extend(files);')
+          p.write_text(s)
+          p = Path("crates/ui-egui/src/dialogs/import/task.rs")
+          s = p.read_text().replace("busy_synchronizing(app)?;\n    if running(app)", 'log::info!("Attempting import"); busy_synchronizing(app)?;\n    if running(app)')
+          s = s.replace('fn finish(app: &mut LightcraftApp, ctx: &egui::Context, task: ImportTask) {','fn finish(app: &mut LightcraftApp, ctx: &egui::Context, task: ImportTask) { log::info!("Finished import: new={} duplicates={} failed={}",task.imported,task.duplicates,task.failed);')
+          p.write_text(s)
+          TRACE
+          git diff --stat
           cargo +stable build --locked --release --target x86_64-apple-darwin \
             -p lightcraft -p lightcraft-cli --features lightcraft/heif,lightcraft-cli/heif
           MACOS_SIGN_IDENTITY=- bash packaging/macos/package.sh --arch x86_64 --skip-build
@@ -221,7 +238,20 @@ jobs:
               open_document(warm)
               time.sleep(2)
               finish_startup()
-              photos = wait_for_catalog(warm)
+              try:
+                  photos = wait_for_catalog(warm, seconds=15)
+              except RuntimeError as e:
+                  print("Queued event failed:", e)
+                  print("Check a running open after the tour")
+                  open_document(third)
+                  time.sleep(6)
+                  finish_startup()
+                  print("After third open:", wait_for_catalog())
+                  print("Retry via bundle ID")
+                  subprocess.run(["open","-b","ai.storyteller.lightcraft",warm],timeout=20)
+                  time.sleep(6)
+                  print("After retry via bundle ID:", wait_for_catalog())
+                  raise
               assert_process(pid)
               if cold in before:
                   assert photos.get(cold) == before[cold] and photos[warm] != before[cold], photos
@@ -235,6 +265,7 @@ jobs:
           except (RuntimeError, AssertionError, OSError, subprocess.SubprocessError) as exc:
               failures.append(f"Running open failed: {exc}")
 
+          print((root / "stderr.log").read_text(errors="replace")[-6500:])
           if failures:
               if app_pids():
                   print("Current widgets:", str(control("ui.widgets"))[:1800])
