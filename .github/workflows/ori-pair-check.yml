@@ -1,0 +1,121 @@
+name: Real Olympus ORI pair
+
+on:
+  push:
+    branches: [scratch/ori-real-948d147927]
+
+permissions:
+  contents: read
+
+jobs:
+  real-ori-pair:
+    if: github.repository == 'wanikhawar/lightcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 948d147927391ac97912fcb7cd8d0f3e8100c7cd
+          persist-credentials: false
+
+      - name: Prepare build environment
+        run: |
+          test "$(git rev-parse HEAD)" = 948d147927391ac97912fcb7cd8d0f3e8100c7cd
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers \
+            libgl1-mesa-dev libdbus-1-dev
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+
+      - name: Download and verify the camera originals
+        run: |
+          mkdir -p "$RUNNER_TEMP/input"
+          cd "$RUNNER_TEMP/input"
+          # CC0 Olympus E-M5 Mark II normal and high-resolution originals from raw.pixls.us.
+          curl --fail --location --retry 3 --output CB252215.ORI \
+            'https://raw.pixls.us/getfile.php/2857/nice/Olympus%20-%20E-M5%20Mark%20II%20-%2016bit%2016bit%20%22normal%22%20%284:3%29.ORI'
+          curl --fail --location --retry 3 --output CB252215.ORF \
+            'https://raw.pixls.us/getfile.php/2856/nice/Olympus%20-%20E-M5%20Mark%20II%20-%2016bit%2016bit%20%22high-res%22%20%284:3%29.ORF'
+          sha256sum --check --strict <<'CHECKSUMS'
+          f2c7a1dfbfcc6093b28373a1616569b8bd9c2d91cb708480b8312d510c57fbd6  CB252215.ORI
+          5c42fa75d6b549514b722e2c50726c03e34fac4909ec3640e147ea7fa825fc8d  CB252215.ORF
+          CHECKSUMS
+
+      - name: Test real ORI import, sensor decode and PNG export
+        run: |
+          cat >> crates/engine/src/tests/orf_adoption.rs <<'RUST'
+
+          #[test]
+          fn real_ori_pair() {
+              use std::io::{BufWriter, Write};
+
+              let runner = PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap());
+              let input = runner.join("input");
+              let mut session = Session::new().with_fs();
+              let imported = session.execute("library.import", &json!({"paths": [input.to_string_lossy()]})).unwrap();
+              assert!(imported["failed"].as_array().unwrap().is_empty(), "{imported}");
+              assert_eq!(imported["imported"].as_array().unwrap().len(), 2, "{imported}");
+
+              let [ori_id, orf_id] = ["CB252215.ORI", "CB252215.ORF"].map(|name| {
+                  let photo = session.catalog.photos().find(|p| p.file_name == name).unwrap_or_else(|| panic!("{name} missing"));
+                  assert_eq!(photo.format, "ORF", "{name}");
+                  assert!(photo.develops_raw(), "{name} must develop from sensor data");
+                  let source = session.media.source_ref(photo, SourceLevel::Thumb).load_source().unwrap();
+                  assert!(source.info.unwrap().raw && !source.from_proxy, "{name} must load from the original raw file");
+                  println!("{name}: catalogued as ORF and loaded as raw from the original (photo {})", photo.id.0);
+                  photo.id
+              });
+              assert_ne!(ori_id, orf_id);
+
+              let camera_bytes = std::fs::read(input.join("CB252215.ORI")).unwrap();
+              let raw = lightcraft_raw::decode(&camera_bytes).unwrap();
+              assert_eq!((raw.width, raw.height), (4640, 3472));
+              assert_eq!(raw.cpp, 1);
+              assert!(raw.cfa.is_some());
+              let lightcraft_raw::RawData::U16(samples) = raw.data else {
+                  panic!("expected a u16 ORI mosaic");
+              };
+              assert_eq!(samples.len(), 4640 * 3472);
+              let mosaic_path = runner.join("CB252215.ORI.mosaic.u16le");
+              let mut mosaic = BufWriter::new(std::fs::File::create(mosaic_path).unwrap());
+              for sample in samples {
+                  mosaic.write_all(&sample.to_le_bytes()).unwrap();
+              }
+              mosaic.flush().unwrap();
+              println!("CB252215.ORI: decoded {}x{} u16 sensor mosaic", raw.width, raw.height);
+
+              let options = ExportOptions {
+                  format: ExportFormat::Png,
+                  resize: Some(Resize::long_edge(320)),
+                  ..Default::default()
+              };
+              let exported = export_photo(&mut session, ori_id, &options, 1).unwrap();
+              assert_eq!(exported.width.max(exported.height), 320);
+              let png = runner.join("CB252215.png");
+              std::fs::write(&png, &exported.bytes).unwrap();
+              let decoded = lightcraft_codecs::decode(&std::fs::read(png).unwrap(), Default::default()).unwrap();
+              assert_eq!(decoded.format, lightcraft_codecs::Format::Png);
+              assert_eq!((decoded.width as usize, decoded.height as usize), (exported.width, exported.height));
+              println!("CB252215.ORI: exported and decoded {}x{} PNG", decoded.width, decoded.height);
+          }
+          RUST
+
+          cargo test --locked -p lightcraft-engine --lib real_ori_pair \
+            --config 'profile.dev.package."*".opt-level=0' \
+            --config 'profile.test.package."*".opt-level=0' \
+            -- --nocapture
+          cd "$RUNNER_TEMP"
+          sha256sum --check --strict <<'CHECKSUMS'
+          036fcd4de8f14b1b084919f528d1203f71c87569b24810751b45da5a0dc99967  CB252215.ORI.mosaic.u16le
+          CHECKSUMS
