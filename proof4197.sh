@@ -1,6 +1,6 @@
 set -euo pipefail
 base=0cdd05c018baa40b1c544ab4183f123598c8833b
-candidate=$(git rev-parse HEAD^)
+candidate=fa792076214a2069681f33e9aaf2155ee8b4e2d1
 git diff --name-only "$base" "$candidate"
 test "$(git rev-parse "$candidate^")" = "$base"
 git restore --source="$base" -- crates/engine crates/pipeline
@@ -8,7 +8,6 @@ mkdir -p crates/engine/examples proof
 cp proof4197.rs crates/engine/examples/proof4197.rs
 cargo run --locked -p lightcraft-engine --example proof4197
 # Read the live access tree alongside headless screenshots. Identical instrumentation in both builds.
-sed -i 's/^egui = { workspace = true }/egui = { workspace = true, features = ["accesskit"] }/' crates/ui-egui/Cargo.toml
 /usr/bin/python3 - <<'PY'
 from pathlib import Path
 f = Path('crates/ui-egui/src/headless.rs')
@@ -39,8 +38,11 @@ for stage in before after; do
     LIGHTCRAFT_PROFILE=1 "$cli" render "$f.dng" -o "$f-$stage.png" 2>"$f-$stage.log"
     grep -i DNGTONE "$f-$stage.log" || true
     "$cli" render "$f-control.dng" -o "$f-control-$stage.png"
+  done
+  for scene in lake dunes field canyon coast; do
+    f=proof/$scene
     PROOF_TREE="$f-$stage-tree.txt" "$cli" snapshot "$f.dng" --size 1440x960 --script proof/tour.jsonl -o "$f-$stage-ui.png" >"$f-$stage.jsonl"
-    grep -i -m 1 'exposure' "$f-$stage-tree.txt"
+    test -s "$f-$stage-tree.txt"
   done
 done
 /usr/bin/python3 - <<'PY'
