@@ -1,0 +1,309 @@
+name: Measure 100k grid navigation
+on:
+  push:
+    branches: ['scratch/grid-6750-measure-*']
+permissions:
+  contents: read
+jobs:
+  timing:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      tools: ""
+      timeout-minutes: 80
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      dev-strip: true
+      dev-debug: "0"
+      cache-workspace-crates: true
+      packages: >-
+        pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
+        libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+        libgl1-mesa-dev libdbus-1-dev
+      command: |
+        set -euo pipefail
+        git fetch --quiet --no-tags --depth=3 origin "$GITHUB_SHA"
+        base=4598831402be75496b99fe1525661db741660fab
+        test "$(git rev-parse HEAD~2)" = "$base"
+        cat >"$RUNNER_TEMP/nav.rs" <<'RUST'
+
+        /// Scratch CI probe for keyboard navigation in a warm 100k-photo grid (#6750).
+        #[test]
+        fn lc6750_nav_probe() {
+            use crate::state::{RightPanel, ViewMode};
+            use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+            use egui::epaint::Shape;
+            use lightcraft_catalog::{Op, Photo, PhotoId, SortKey};
+            use lightcraft_engine::Session;
+
+            const N: u64 = 100_000;
+
+            fn highlighted(h: &Headless, id: PhotoId) -> bool {
+                let name = format!("thumb:{}", id.0);
+                let Some((_, cell)) = h
+                    .app
+                    .widgets
+                    .iter()
+                    .find(|(name_in_frame, _)| *name_in_frame == name)
+                else {
+                    return false;
+                };
+                let Some((_, hit)) = h
+                    .app
+                    .widget_hits
+                    .iter()
+                    .find(|(name_in_frame, _)| *name_in_frame == name)
+                else {
+                    return false;
+                };
+                if !hit.interact_rect.is_positive() {
+                    return false;
+                }
+                if h.app.renderer.thumb(id).is_none() {
+                    return false;
+                }
+                let shapes = h.view.painted_shapes();
+                let active_color = crate::theme::Tokens::get(&h.view.ctx).ring_active;
+                shapes.iter().any(|shape| {
+                    matches!(shape, Shape::Rect(r) if r.stroke_kind == egui::StrokeKind::Outside
+                        && r.stroke.width == 3.0 && r.stroke.color == active_color
+                        && cell.contains(r.rect.center()) && hit.interact_rect.intersects(r.rect))
+                })
+            }
+
+            let demo = Session::with_demo();
+            let landscape = demo
+                .catalog
+                .photos()
+                .find(|photo| photo.width > photo.height)
+                .expect("landscape demo scene");
+            let portrait = demo
+                .catalog
+                .photos()
+                .find(|photo| photo.width < photo.height)
+                .expect("portrait demo scene");
+            let mut session = Session::new();
+            session.sort.key = SortKey::FileName;
+            session.sort.ascending = true;
+            for n in 1..=N {
+                let scene = if n % 3 == 0 { portrait } else { landscape };
+                let name = format!("IMG_{n:06}.jpg");
+                let photo = Photo::new(
+                    PhotoId(n),
+                    scene.source.clone(),
+                    &name,
+                    "JPEG",
+                    scene.width,
+                    scene.height,
+                    "2026-10-01T00:00:00",
+                );
+                session
+                    .catalog
+                    .apply(Op::AddPhoto {
+                        photo: Box::new(photo),
+                    })
+                    .expect("insert demo-backed photo");
+            }
+            let ids = session.visible_shared().1;
+            assert_eq!(ids.len(), N as usize);
+            assert!(
+                ids.iter().enumerate().all(|(i, id)| id.0 == i as u64 + 1),
+                "filename order matches the probe IDs"
+            );
+            drop(ids);
+
+            let services = crate::Services {
+                png: None,
+                ..Default::default()
+            };
+            let mut h = Headless::new(LightcraftApp::new(session, services), [1200.0, 840.0], 1.0);
+            h.app.ui.left_panel = false;
+            h.app.ui.right = RightPanel::None;
+            h.app.ui.filmstrip = false;
+            h.app.ui.thumb_size = 160.0;
+            h.app.ui.settings.reduce_motion = Some(true);
+            h.app.ui.settings.background_prep.library.previews = false;
+            h.app.ui.settings.background_prep.library.ahead = 0;
+
+            for (layout, view) in [
+                ("square", ViewMode::SquareGrid),
+                ("justified", ViewMode::PhotoGrid),
+            ] {
+                h.app.ui.view = view;
+                for (end, start, horizontal, vertical) in [
+                    (
+                        "first",
+                        PhotoId(1),
+                        [ArrowRight, ArrowLeft],
+                        [ArrowDown, ArrowUp],
+                    ),
+                    (
+                        "last",
+                        PhotoId(N),
+                        [ArrowLeft, ArrowRight],
+                        [ArrowUp, ArrowDown],
+                    ),
+                ] {
+                    h.app
+                        .run("library.select", json!({"ids": [start.0]}))
+                        .expect("select the end of the grid");
+                    assert!(h.settle(SETTLE), "{layout}/{end}: warm-up did not settle");
+                    assert!(
+                        h.step_until(SETTLE, |h| highlighted(h, start)),
+                        "{layout}/{end}: starting picture is not highlighted on screen"
+                    );
+                    // Grid widgets cover the viewport and nearby prefetched rows. Wait for their pixels
+                    // explicitly so an idle spell or placeholder cannot pass the warm-up.
+                    let warm: Vec<_> = h
+                        .app
+                        .widgets
+                        .iter()
+                        .filter_map(|(name, _)| name.strip_prefix("thumb:")?.parse().ok().map(PhotoId))
+                        .collect();
+                    assert!(
+                        warm.len() > 2 && warm.contains(&start),
+                        "{layout}/{end}: too few nearby cells: {}",
+                        warm.len()
+                    );
+                    assert!(
+                        h.step_until(SETTLE, |h| warm.iter().all(|&id| h
+                            .app
+                            .renderer
+                            .thumb(id)
+                            .is_some())),
+                        "{layout}/{end}: nearby thumbnails did not load"
+                    );
+                    eprintln!(
+                        "LC6750_WARM layout={layout} end={end} photos={N} active={} warm_thumbs={}",
+                        start.0,
+                        warm.len()
+                    );
+
+                    for round in 0..12 {
+                        h.app
+                            .run("library.select", json!({"ids": [start.0]}))
+                            .unwrap();
+                        h.step();
+                        let keys = horizontal
+                            .into_iter()
+                            .map(|key| (key, true))
+                            .chain(vertical.into_iter().flat_map(|key| [(key, false); 3]));
+                        for (step, (key, shift)) in keys.enumerate() {
+                            let before = h.app.session.active().expect("active before key");
+                            let frames = h.frames();
+                            let copies = h.app.session.visible_copies();
+                            let scans =
+                                lightcraft_engine::NAV_SCANS.load(std::sync::atomic::Ordering::Relaxed);
+                            let modifiers = if shift {
+                                egui::Modifiers::SHIFT
+                            } else {
+                                egui::Modifiers::NONE
+                            };
+                            let t0 = Instant::now();
+                            h.events
+                                .extend([true, false].map(|pressed| egui::Event::Key {
+                                    key,
+                                    physical_key: Some(key),
+                                    pressed,
+                                    repeat: false,
+                                    modifiers,
+                                }));
+                            let mut finished = None;
+                            for _ in 0..120 {
+                                h.step();
+                                let elapsed = t0.elapsed();
+                                if let Some(after) = h.app.session.active()
+                                    && after != before
+                                    && highlighted(&h, after)
+                                {
+                                    finished = Some((after, elapsed));
+                                    break;
+                                }
+                            }
+                            let (after, elapsed) = finished.unwrap_or_else(|| {
+                                panic!(
+                                    "{layout}/{end} step {step} {key:?}: no new highlighted photo on screen"
+                                )
+                            });
+                            assert!(
+                                warm.contains(&after),
+                                "{layout}/{end} {key:?}: destination {} was outside the warmed rows",
+                                after.0
+                            );
+                            let selected = &h.app.session.selection.ids;
+                            if shift {
+                                assert_eq!(
+                                    after.0,
+                                    if key == ArrowLeft {
+                                        before.0 - 1
+                                    } else {
+                                        before.0 + 1
+                                    }
+                                );
+                                assert_eq!(selected.len(), 2);
+                                assert!(selected.contains(&before) && selected.contains(&after));
+                            } else {
+                                assert!(if key == ArrowUp {
+                                    after.0 < before.0
+                                } else {
+                                    after.0 > before.0
+                                });
+                                assert_eq!(selected.as_slice(), &[after]);
+                            }
+                            eprintln!(
+                                "LC6750_NAV round={round} layout={layout} end={end} step={step} key={key:?} shift={shift} from={} to={} elapsed_us={} frames={} visible_copies_delta={} searches={}",
+                                before.0,
+                                after.0,
+                                elapsed.as_micros(),
+                                h.frames() - frames,
+                                h.app.session.visible_copies() - copies,
+                                lightcraft_engine::NAV_SCANS.load(std::sync::atomic::Ordering::Relaxed)
+                                    - scans
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        RUST
+        for version in before after; do
+          rev=HEAD^
+          if [[ $version = before ]]; then rev=$base; fi
+          echo "Navigation benchmark $version $(git rev-parse "$rev")"
+          git restore --source="$rev" -- crates/engine/src crates/ui-egui/src
+          git restore --source=HEAD^ -- crates/ui-egui/src/shortcuts/tests.rs
+          cat "$RUNNER_TEMP/nav.rs" >> crates/ui-egui/src/headless/tests.rs
+          python3 - "$version" <<'PY'
+        from pathlib import Path
+        import sys
+        lib = Path('crates/engine/src/lib.rs')
+        with lib.open('a') as f:
+            f.write("""
+        pub static NAV_SCANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        pub fn nav_scan<T>(ids: &[T]) -> &[T] {
+            NAV_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            ids
+        }
+        """)
+        def instrument(file, expr, new):
+            path = Path('crates') / file
+            s = path.read_text()
+            assert s.count(expr) == 1, expr
+            path.write_text(s.replace(expr, new))
+        if sys.argv[1] == 'before':
+            instrument('engine/src/cmd/library/selection.rs','vis.iter().position(|x| *x == a)', 'crate::nav_scan(&vis).iter().position(|x| *x == a)')
+            for name in ['a', 'active']:
+                expr = 'ids.iter().position(|x| *x == ' + name + ')'
+                instrument('ui-egui/src/panels/grid.rs',expr,'lightcraft_engine::nav_scan(&ids)' + expr[3:])
+            instrument('ui-egui/src/shortcuts.rs','vis.iter().position(|p| *p == active)', 'lightcraft_engine::nav_scan(&vis).iter().position(|p| *p == active)')
+        else:
+            instrument('engine/src/lib.rs', 'ids.iter().position(|&p| p == id)', 'crate::nav_scan(ids).iter().position(|&p| p == id)')
+        PY
+          cargo test --locked -p lightcraft-ui-egui --lib lc6750_nav_probe -- --nocapture --test-threads=1 | tee "$RUNNER_TEMP/nav.log"
+          grep -q '1 passed' "$RUNNER_TEMP/nav.log"
+          if [[ $version = before ]]; then
+            if cargo test --locked -p lightcraft-ui-egui --lib repeated_shift_arrows_extend_the_selection_without_copying_the_view -- --nocapture 2>&1 | tee "$RUNNER_TEMP/repro.log"; then
+              exit 1
+            fi
+            grep -q '1 failed' "$RUNNER_TEMP/repro.log"
+          fi
+        done
