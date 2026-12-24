@@ -18,9 +18,9 @@
 //!
 //! The Win32 calls (`MonitorFromWindow`, `GetMonitorInfoW`, `EnumDisplayDevicesW`, the `Wcs…`
 //! profile functions, `QueryDisplayConfig` + `DisplayConfigGetDeviceInfo`) are in the `win32` module,
-//! along with the Win32 calls for identifying and discarding an open output. This is the only place besides
-//! `crates/sysmem` where LightCraft allows `unsafe`. The APIs are safe: any failure of
-//! [`monitor_color`] gives [`MonitorColor::Unknown`], and `open_file_id` gives `None`.
+//! along with the Win32 calls for identifying, reopening and discarding an open output. This is the
+//! only place besides `crates/sysmem` where LightCraft allows `unsafe`. The APIs are safe: any failure
+//! of [`monitor_color`] gives [`MonitorColor::Unknown`], and `open_file_id` gives `None`.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::path::PathBuf;
@@ -62,6 +62,12 @@ pub fn open_file_id(file: &std::fs::File) -> Option<(u64, [u8; 16])> {
     win32::open_file_id(file)
 }
 
+/// Reopen the same file read-only with read, write and delete sharing.
+#[cfg(windows)]
+pub fn reopen_read_only(file: &std::fs::File) -> std::io::Result<std::fs::File> {
+    win32::reopen_read_only(file)
+}
+
 /// Discard a newly created output by its open handle, never by a possibly reused name.
 /// The file is deleted when the last open handle closes.
 #[cfg(windows)]
@@ -101,20 +107,25 @@ fn until_nul(units: &[u16]) -> &[u16] {
 mod win32 {
     use super::{MonitorColor, managed, settled_by_windows, until_nul};
     use std::ffi::OsString;
+    use std::fs::File;
+    use std::io;
     use std::os::windows::ffi::OsStringExt;
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::PathBuf;
     use windows_sys::Win32::Devices::Display::{
         DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER,
         DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
         DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
     };
-    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND};
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Graphics::Gdi::{
         CreateDCW, DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICEW, DeleteDC, EnumDisplayDevicesW, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
         MONITORINFOEXW, MonitorFromWindow,
     };
-    use windows_sys::Win32::Storage::FileSystem::{FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx};
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_GENERIC_READ, FILE_ID_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo,
+        GetFileInformationByHandleEx, ReOpenFile,
+    };
     use windows_sys::Win32::UI::ColorSystem::{
         CPST_NONE, CPT_ICC, GetColorDirectoryW, GetICMProfileW, WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE,
         WcsGetDefaultColorProfile, WcsGetDefaultColorProfileSize, WcsGetUsePerUserProfiles,
@@ -129,7 +140,7 @@ mod win32 {
     /// The longest profile name read, in bytes (names are file names in the colour directory).
     const MAX_NAME_BYTES: u32 = 64 << 10;
 
-    pub fn open_file_id(file: &std::fs::File) -> Option<(u64, [u8; 16])> {
+    pub fn open_file_id(file: &File) -> Option<(u64, [u8; 16])> {
         let mut info = FILE_ID_INFO::default();
         // SAFETY: the open File owns the handle for the call, and the writable buffer has exactly
         // the type and size that GetFileInformationByHandleEx expects for FileIdInfo.
@@ -140,21 +151,23 @@ mod win32 {
         (ok != 0 && id != [0; 16]).then_some((info.VolumeSerialNumber, id))
     }
 
-    pub fn discard_open_output(file: &std::fs::File) -> std::io::Result<()> {
-        use std::os::windows::io::{FromRawHandle, OwnedHandle};
-        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-        use windows_sys::Win32::Storage::FileSystem::{
-            DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, ReOpenFile,
-        };
+    pub fn reopen_read_only(file: &File) -> io::Result<File> {
+        reopen(file, FILE_GENERIC_READ, 0).map(File::from)
+    }
+
+    pub fn discard_open_output(file: &File) -> io::Result<()> {
+        reopen(file, DELETE, FILE_FLAG_DELETE_ON_CLOSE).map(drop)
+    }
+
+    fn reopen(file: &File, access: u32, flags: u32) -> io::Result<OwnedHandle> {
         let sharing = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-        // SAFETY: file keeps the original handle alive for ReOpenFile. No path is reopened.
-        let handle = unsafe { ReOpenFile(file.as_raw_handle(), DELETE, sharing, FILE_FLAG_DELETE_ON_CLOSE) };
+        // SAFETY: file keeps the original handle alive for ReOpenFile.
+        let handle = unsafe { ReOpenFile(file.as_raw_handle(), access, sharing, flags) };
         if handle == INVALID_HANDLE_VALUE || handle.is_null() {
-            return Err(std::io::Error::last_os_error());
+            return Err(io::Error::last_os_error());
         }
         // SAFETY: a successful ReOpenFile returns a new owned handle to close exactly once.
-        drop(unsafe { OwnedHandle::from_raw_handle(handle) });
-        Ok(())
+        Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
     }
 
     pub fn monitor_color(hwnd: isize) -> MonitorColor {

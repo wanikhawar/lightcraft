@@ -614,6 +614,17 @@ fn write_group(files: &[(&Path, &[u8])], durable: bool) -> io::Result<()> {
     let result = (|| {
         for &(path, data) in files {
             let (tmp, _, file) = write_temp(path, durable, false, &mut |w| w.write_all(data))?;
+            #[cfg(windows)]
+            let file = if durable {
+                file
+            } else {
+                let reader = lightcraft_wincolor::reopen_read_only(&file).inspect_err(|_| {
+                    let _ = discard_by_handle(&tmp, &file);
+                })?;
+                // NTFS records the size when the writer closes. Keep the reader for cleanup and rollback.
+                drop(file);
+                reader
+            };
             if !output_identified(&file) {
                 if files.len() == 1 {
                     publish_unidentified(&tmp, path, &file, data, durable, &|| {})?;
@@ -623,18 +634,6 @@ fn write_group(files: &[(&Path, &[u8])], durable: bool) -> io::Result<()> {
                 return Err(discard_unidentified_output(&tmp, &file));
             }
             staged.push((tmp, path, file));
-        }
-        #[cfg(windows)]
-        if !durable {
-            for (tmp, _, file) in &mut staged {
-                let id = open_file_id(file);
-                let reader = open_regular(tmp, OpenOptions::new().read(true))?
-                    .filter(|reader| id.is_some() && open_file_id(reader) == id)
-                    .ok_or_else(|| io::Error::other(format!("{}: cannot verify the staging file before publication", tmp.display())))?;
-                // Close the writer so NTFS records the size before creating the final hard link.
-                // The independent reader keeps the file identity available for cleanup and rollback.
-                *file = reader;
-            }
         }
         for (i, (tmp, path, _)) in staged.iter().enumerate() {
             if let Err(error) = publish_new(tmp, path) {
