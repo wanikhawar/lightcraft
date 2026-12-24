@@ -1294,10 +1294,13 @@ fn proxy_identities(paths: &[PathBuf]) -> std::result::Result<Vec<Option<ProxyId
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+const PROXY_CHANGED: &str = "A Smart Preview changed while it was being checked. Try again.";
+
+#[cfg(not(target_arch = "wasm32"))]
 fn check_proxy_write(folder: &FolderEpoch, candidates: &[PathBuf], before: &[Option<ProxyIdentity>]) -> std::result::Result<(), String> {
     folder.check()?;
     if proxy_identities(candidates)?.as_slice() != before {
-        return Err("A Smart Preview changed while it was being checked. Try again.".into());
+        return Err(PROXY_CHANGED.into());
     }
     Ok(())
 }
@@ -1631,11 +1634,45 @@ fn build_smart(
         })
     });
 
-    let _one = SMART_WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+    let write = SMART_WRITE.lock().unwrap_or_else(PoisonError::into_inner);
     if state.is_some_and(|(st, _)| st.cancel.load(Ordering::Relaxed)) {
         return Ok(());
     }
-    check_proxy_write(folder, &candidates, &before)?;
+    folder.check()?;
+    let mut observed = proxy_identities(&candidates)?;
+    if observed != before {
+        drop(write);
+        // Another worker may have finished this proxy during decode. Read its result
+        // without the lock, and only accept it while those file identities still match.
+        // Once the candidates changed, never publish bytes prepared before a possible Discard.
+        for _ in 0..2 {
+            let generation = crate::lens_profiles::generation();
+            let current = path.load_candidates().find_map(|(p, compatibility)| {
+                let newer = crate::smart::from_newer_build(&p);
+                if (!newer && ages.stale(&p)) || crate::smart::load_compatible(&p, compatibility).is_err() {
+                    return None;
+                }
+                Some((p, compatibility, newer || crate::smart::from_newer_build(target)))
+            });
+            let _one = SMART_WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.is_some_and(|(st, _)| st.cancel.load(Ordering::Relaxed)) {
+                return Ok(());
+            }
+            folder.check()?;
+            let after = proxy_identities(&candidates)?;
+            if after == observed && crate::lens_profiles::generation() == generation {
+                if let Some((p, compatibility, newer)) = current {
+                    availability.confirm(&p, compatibility);
+                    n.built += 1;
+                    n.newer_kept += usize::from(newer);
+                    return Ok(());
+                }
+                break;
+            }
+            observed = after;
+        }
+        return Err(PROXY_CHANGED.into());
+    }
     if let Some((existing, compatibility)) = reusable {
         availability.confirm(&existing, compatibility);
     }
@@ -2241,6 +2278,70 @@ mod smart_provenance_tests {
             source: Some(source),
             ages,
             availability: Default::default(),
+        }
+    }
+
+    #[test]
+    fn build_and_opening_refresh_reuse_the_winning_proxy() {
+        use std::sync::{Mutex, mpsc};
+        use std::time::Duration;
+
+        for scan_loses in [false, true] {
+            let dir = crate::tests::TestDir::new(if scan_loses { "scan-loses" } else { "build-loses" });
+            let photo = rendered_photo(&dir, 1, "original.jpg");
+            let target = crate::smart::sharded_file_path(&dir, &photo);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+
+            let pixels = lightcraft_raster::Rgb32f::filled(32, 24, [0.2; 3]);
+            let bytes = crate::smart::encode(&pixels, None).unwrap();
+            let mut parts = bytes.splitn(3, |&b| b == b'\n');
+            let magic = parts.next().unwrap();
+            let mut header: serde_json::Value = serde_json::from_slice(parts.next().unwrap()).unwrap();
+            header["enc"] = serde_json::json!(crate::smart::ENCODE_VERSION - 1);
+            let mut stale = magic.to_vec();
+            stale.extend_from_slice(format!("\n{header}\n").as_bytes());
+            stale.extend_from_slice(parts.next().unwrap());
+            std::fs::write(&target, &stale).unwrap();
+            assert!(crate::smart::is_stale_for(&target, false));
+
+            let timeout = Duration::from_secs(10);
+            let (entered, waiting) = mpsc::channel();
+            let (release, proceed) = mpsc::channel();
+            let proceed = Mutex::new(proceed);
+            let mut session = crate::Session::new();
+            session.media.file_loader = Some(Arc::new(move |_, _, _| {
+                entered.send(()).unwrap();
+                proceed.lock().unwrap().recv_timeout(timeout).unwrap();
+                Ok((lightcraft_raster::Rgb32f::filled(32, 24, [0.8; 3]), Default::default()))
+            }));
+            let mut losing = job(&dir, &photo, session.media.origin_ref_of(&photo, SourceLevel::Preview.max_edge()), Ages::of(&photo));
+            losing.refresh_only = scan_loses;
+            let decoded = crate::media::DecodedSource::new(Arc::new(pixels), Some(Default::default()));
+            let mut winning = job(&dir, &photo, SourceRef::Loaded(Box::new(decoded)), Ages::of(&photo));
+            winning.refresh_only = !scan_loses;
+
+            let folder = super::FolderEpoch::default();
+            let run = |job: SmartJob| {
+                if job.refresh_only {
+                    super::refresh_stale(&dir, vec![job], &folder);
+                } else {
+                    let counts = smart_run(&dir, true, None, vec![job], None, &folder).unwrap();
+                    assert!(counts.failed.is_empty(), "{:?}", counts.failed);
+                    assert_eq!(counts.built, 1);
+                }
+            };
+            std::thread::scope(|threads| {
+                let worker = threads.spawn(|| run(losing));
+                waiting.recv_timeout(timeout).unwrap();
+                run(winning);
+                let winner = std::fs::read(&target).unwrap();
+                release.send(()).unwrap();
+                worker.join().unwrap();
+                assert_ne!(winner, stale, "the first worker refreshed the stale proxy");
+                assert_eq!(std::fs::read(&target).unwrap(), winner, "the second worker reused the first worker's proxy");
+            });
+            assert!(!crate::smart::is_stale_for(&target, false));
+            assert!(crate::smart::look_checked(&dir) && crate::smart::source_checked(&dir), "the scan completed in either order");
         }
     }
 

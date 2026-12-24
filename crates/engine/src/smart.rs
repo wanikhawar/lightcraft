@@ -271,7 +271,7 @@ impl Compatibility {
     }
 }
 
-fn load_compatible(path: &Path, compatibility: Compatibility) -> Result<crate::media::DecodedSource, String> {
+pub(crate) fn load_compatible(path: &Path, compatibility: Compatibility) -> Result<crate::media::DecodedSource, String> {
     if !compatible_header(path, compatibility) {
         return Err("missing or incompatible smart preview".into());
     }
