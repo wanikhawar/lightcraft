@@ -13,7 +13,7 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 75
     env:
-      EXPECTED_COMMIT: 5b055095efde63197ccfc2604b3c08879000e0df
+      EXPECTED_COMMIT: 7bb83065b90697b7ba7b4e093265dd3108495cf5
       CARGO_TARGET_DIR: ${{ github.workspace }}/finder-target
       DIST: ${{ github.workspace }}/finder-dist
       SMOKE_DIR: ${{ github.workspace }}/finder-smoke
@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 5b055095efde63197ccfc2604b3c08879000e0df
+          ref: 7bb83065b90697b7ba7b4e093265dd3108495cf5
           persist-credentials: false
       - name: Check out the release font revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -130,7 +130,8 @@ jobs:
                   command += ["--env", f"LIGHTCRAFT_CONFIG_DIR={config}",
                               "--stdout", root / "stdout.log", "--stderr", root / "stderr.log"]
                   if retry:
-                      command += ["--env", f"FINDER_TEST_MARKER={root / 'injected'}", "--env", "LIGHTCRAFT_GPU_BACKEND=metal"]
+                      command += ["--env", f"FINDER_TEST_MARKER={root / 'injected'}", "--env", "LIGHTCRAFT_GPU_BACKEND=metal",
+                                  "--env", "LIGHTCRAFT_NO_NATIVE_MENU=1"]
               if document:
                   command.append(document)
               # Only application settings follow --args. The document goes to Launch Services.
@@ -205,7 +206,7 @@ jobs:
                                              text=True, timeout=5)
               assert str(app / "Contents/MacOS/LightCraft") in args, args
               assert "--control" in args and "--library" in args and "--no-update-check" in args, args
-              assert args.count(cold.name) == int(retry) and warm.name not in args, args
+              assert cold.name not in args and warm.name not in args, args
               return pid
 
           if retry:
@@ -215,7 +216,29 @@ jobs:
                   photos = wait_for_catalog(cold, seconds=80)
                   assert (root / 'injected').is_file()
                   assert len(photos) == 1, photos
-                  print("Finder DNG reached the library exactly once after injected startup failure", assert_process(), photos)
+                  recovered = assert_process()
+                  print("Finder DNG reached the library exactly once after injected startup failure", recovered, photos)
+                  assert cold in photos and warm not in photos
+                  for _ in range(60):
+                      if not control("ui.inspect").get("import"):
+                          break
+                      time.sleep(0.5)
+                  assert control("ui.inspect").get("noticeHeading"), "Expected renderer fallback notice"
+                  (root / "trigger").touch()
+                  for _ in range(80):
+                      if "button:quitCancel" in [w["id"] for w in control("ui.widgets")]:
+                          break
+                      time.sleep(0.25)
+                  prompt = control("ui.inspect").get("quitPrompt")
+                  assert prompt and "import" in prompt.lower(), prompt
+                  assert_process(recovered)
+                  print("AppKit terminate: with fallback menu asked about queued import", prompt)
+                  control("ui.clickWidget", id="button:quitCancel")
+                  time.sleep(1)
+                  finish_startup()
+                  photos = wait_for_catalog(warm, seconds=45)
+                  assert_process(recovered)
+                  print("Fallback menu Cancel preserved pending import", photos)
               finally:
                   for log in [root / "stderr.log", *sorted((config / "logs").glob("*.log"))]:
                       if log.is_file():
@@ -357,6 +380,21 @@ jobs:
                               return Err("injected pre-start failure".into());
                           }
           '''))
+          text = p.read_text()
+          before = "let menu_quit = self.4.as_mut()"
+          assert text.count(before) == 1
+          p.write_text(text.replace(before, """
+                          if let Some(root) = std::env::var_os("FINDER_TEST_MARKER").map(std::path::PathBuf::from)
+                              && std::fs::remove_file(root.with_file_name("trigger")).is_ok() {
+                              assert!(!self.0.native_menu);
+                              if let Some(window) = &self.2 {
+                                  window.finder.intake.sender().open(vec![root.with_file_name("bracket-1.dng")]);
+                              }
+                              if let Some(mtm) = objc2::MainThreadMarker::new() {
+                                  objc2_app_kit::NSApplication::sharedApplication(mtm).terminate(None);
+                              }
+                          }
+                          """ + before))
           PY
           git diff -- apps/lightcraft/src/main.rs
           export LIGHTCRAFT_BUILD_SHA="$EXPECTED_COMMIT"
