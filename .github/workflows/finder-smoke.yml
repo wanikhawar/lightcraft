@@ -13,7 +13,7 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 75
     env:
-      EXPECTED_COMMIT: 86ac91244389c1a780976d95ecb59d74aea548a3
+      EXPECTED_COMMIT: 5b055095efde63197ccfc2604b3c08879000e0df
       CARGO_TARGET_DIR: ${{ github.workspace }}/finder-target
       DIST: ${{ github.workspace }}/finder-dist
       SMOKE_DIR: ${{ github.workspace }}/finder-smoke
@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 86ac91244389c1a780976d95ecb59d74aea548a3
+          ref: 5b055095efde63197ccfc2604b3c08879000e0df
           persist-credentials: false
       - name: Check out the release font revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,7 +100,7 @@ jobs:
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         timeout-minutes: 7
         run: |
-          python3 -u - <<'PY'
+          cat > "$RUNNER_TEMP/verify.py" <<'PY'
           import json
           import os
           from pathlib import Path
@@ -111,13 +111,14 @@ jobs:
           root = Path(os.environ["SMOKE_DIR"]).resolve()
           app = (Path(os.environ["CARGO_TARGET_DIR"]) / "macos-package/LightCraft.app").resolve()
           cold, warm, third = (root / f"bracket-{i}.dng" for i in range(3))
-          config = root / "config"
+          retry = "FINDER_RETRY_TEST" in os.environ
+          config = root / ("retry-config" if retry else "config")
           for name in ("stdout.log", "stderr.log"):
               (root / name).touch()
           with socket.socket() as probe:
               probe.bind(("127.0.0.1", 0))
               port = probe.getsockname()[1]
-          launch_flags = ["--control", str(port), "--library", root / "library", "--no-demo", "--no-update-check"]
+          launch_flags = ["--control", str(port), "--library", root / ("retry-library" if retry else "library"), "--no-demo", "--no-update-check"]
 
           def app_pids():
               return subprocess.run(["pgrep", "-x", "LightCraft"], capture_output=True,
@@ -128,6 +129,8 @@ jobs:
               if launch:
                   command += ["--env", f"LIGHTCRAFT_CONFIG_DIR={config}",
                               "--stdout", root / "stdout.log", "--stderr", root / "stderr.log"]
+                  if retry:
+                      command += ["--env", f"FINDER_TEST_MARKER={root / 'injected'}", "--env", "LIGHTCRAFT_GPU_BACKEND=metal"]
               if document:
                   command.append(document)
               # Only application settings follow --args. The document goes to Launch Services.
@@ -202,8 +205,22 @@ jobs:
                                              text=True, timeout=5)
               assert str(app / "Contents/MacOS/LightCraft") in args, args
               assert "--control" in args and "--library" in args and "--no-update-check" in args, args
-              assert cold.name not in args and warm.name not in args, args
+              assert args.count(cold.name) == int(retry) and warm.name not in args, args
               return pid
+
+          if retry:
+              assert not app_pids()
+              open_document(cold, launch=True)
+              try:
+                  photos = wait_for_catalog(cold, seconds=80)
+                  assert (root / 'injected').is_file()
+                  assert len(photos) == 1, photos
+                  print("Finder DNG reached the library exactly once after injected startup failure", assert_process(), photos)
+              finally:
+                  for log in [root / "stderr.log", *sorted((config / "logs").glob("*.log"))]:
+                      if log.is_file():
+                          print("\n".join(log.read_text(errors="replace").splitlines()[-20:]))
+              raise SystemExit(0)
 
           assert not app_pids(), "cold test requires LightCraft to be stopped"
           failures = []
@@ -225,6 +242,22 @@ jobs:
               print(f"Running open: {warm} (PID {pid})")
               open_document(warm)
               time.sleep(2)
+              assert not control("ui.inspect").get("import"), "Cold import still active"
+              assert warm not in wait_for_catalog(), "Import ran behind startup dialog"
+              assert "button:welcomeSkip" in [w["id"] for w in control("ui.widgets")]
+              control("app.quit")
+              for _ in range(40):
+                  if "button:quitCancel" in [w["id"] for w in control("ui.widgets")]:
+                      break
+                  time.sleep(0.25)
+              prompt = control("ui.inspect").get("quitPrompt")
+              print("Confirmation while the second DNG is held:", prompt)
+              assert prompt and "import" in prompt.lower(), prompt
+              control("ui.clickWidget", id="button:quitCancel")
+              time.sleep(1)
+              assert not control("ui.inspect").get("quitPrompt")
+              assert_process(pid)
+              print("Cancelled quit, same process retained pending DNG")
               finish_startup()
               try:
                   photos = wait_for_catalog(warm, seconds=20)
@@ -243,6 +276,46 @@ jobs:
               assert_process(pid)
               assert len(set(photos.values())) == 3, photos
               print("Unblocked warm open imported the third DNG in the same process", photos)
+              for _ in range(60):
+                  if not control("ui.inspect").get("import"):
+                      break
+                  time.sleep(0.5)
+              control("app.quit")
+              for attempt in range(60):
+                  if not app_pids():
+                      break
+                  if attempt == 10 and control("ui.inspect").get("quitPrompt"):
+                      control("ui.clickWidget", id="button:quitAnyway")
+                  time.sleep(0.5)
+              assert not app_pids(), "App did not close after successful import"
+
+              # A fresh profile keeps a document held while Quit Anyway is exercised.
+              config = root / "discard-config"
+              launch_flags[3] = root / "discard-library"
+              open_document(launch=True)
+              assert not wait_for_catalog(), "Discard test expected an empty library"
+              for _ in range(60):
+                  if "button:welcomeSkip" in [w["id"] for w in control("ui.widgets")]:
+                      break
+                  time.sleep(0.25)
+              assert "button:welcomeSkip" in [w["id"] for w in control("ui.widgets")]
+              open_document(third)
+              time.sleep(2)
+              assert not wait_for_catalog()
+              control("app.quit")
+              for _ in range(40):
+                  if "button:quitAnyway" in [w["id"] for w in control("ui.widgets")]:
+                      break
+                  time.sleep(0.25)
+              prompt = control("ui.inspect").get("quitPrompt")
+              assert prompt and "import" in prompt.lower(), prompt
+              control("ui.clickWidget", id="button:quitAnyway")
+              for _ in range(60):
+                  if not app_pids():
+                      break
+                  time.sleep(0.5)
+              assert not app_pids(), "Quit Anyway prompted again"
+              print("Quit Anyway closed LightCraft without another prompt")
           except (RuntimeError, AssertionError, OSError, subprocess.SubprocessError) as exc:
               failures.append(f"Running open failed: {exc}")
 
@@ -258,28 +331,38 @@ jobs:
                       print("\n".join(log.read_text(errors="replace").splitlines()[-100:]))
               raise SystemExit(1)
           PY
+          python3 -u "$RUNNER_TEMP/verify.py"
 
-      - name: Check precedence with a temporary DNG owner registered
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+      - name: Inject one pre-start error in a separate diagnostic build, then exercise renderer retry
+        timeout-minutes: 15
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+          CARGO_PROFILE_RELEASE_DEBUG: '0'
         run: |
-          owner="$SMOKE_DIR/TestOwner.app"
-          mkdir -p "$owner/Contents/MacOS"
-          printf '#!/bin/sh\nexit 0\n' > "$owner/Contents/MacOS/TestOwner"
-          chmod +x "$owner/Contents/MacOS/TestOwner"
-          python3 - "$owner/Contents/Info.plist" <<'PY'
-          import plistlib, sys
-          with open(sys.argv[1], "wb") as out:
-              plistlib.dump(dict(CFBundleIdentifier="org.example.FinderTestOwner", CFBundleName="TestOwner",
-                  CFBundlePackageType="APPL", CFBundleVersion="1", CFBundleExecutable="TestOwner",
-                  CFBundleDocumentTypes=[dict(CFBundleTypeRole="Editor", CFBundleTypeName="DNG",
-                      LSHandlerRank="Owner", LSItemContentTypes=["com.adobe.raw-image"])]), out)
+          set -eu
+          git diff --exit-code -- apps/lightcraft/src
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("apps/lightcraft/src/main.rs")
+          text = p.read_text()
+          match = "Box::new(move |cc| {"
+          assert text.count(match) == 1
+          p.write_text(text.replace(match, match + '''
+                          if let Some(marker) = std::env::var_os("FINDER_TEST_MARKER")
+                              && !std::path::Path::new(&marker).exists() {
+                              std::fs::write(marker, "retry")?;
+                              return Err("injected pre-start failure".into());
+                          }
+          '''))
           PY
-          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$owner"
-          sleep 3
-          swift -e '
-            import AppKit
-            let dng = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SMOKE_DIR"]!).appendingPathComponent("bracket-2.dng")
-            let candidates = NSWorkspace.shared.urlsForApplications(toOpen: dng)
-            print("Handlers with owner:", candidates.map(\.path))
-            print("Preferred with owner:", NSWorkspace.shared.urlForApplication(toOpen: dng)?.path ?? "none")
-          '
+          git diff -- apps/lightcraft/src/main.rs
+          export LIGHTCRAFT_BUILD_SHA="$EXPECTED_COMMIT"
+          cargo +stable build --locked --release --target x86_64-apple-darwin \
+            -p lightcraft -p lightcraft-cli --features lightcraft/heif,lightcraft-cli/heif
+          app="$CARGO_TARGET_DIR/macos-package/LightCraft.app"
+          cp "$CARGO_TARGET_DIR/x86_64-apple-darwin/release/lightcraft" "$app/Contents/MacOS/LightCraft"
+          codesign --force --sign - --timestamp=none "$app"
+          FINDER_RETRY_TEST=1 python3 -u "$RUNNER_TEMP/verify.py"
