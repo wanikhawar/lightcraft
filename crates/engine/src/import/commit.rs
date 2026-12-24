@@ -695,8 +695,8 @@ fn promote_photo(s: &Session, id: PhotoId, fresh: Option<&ProbeInfo>, ops: &mut 
         return;
     }
     if let Some(info) = fresh {
-        let targets = s.catalog.photos().filter(|p| p.id == id || p.copy_of == Some(id)).map(|p| p.id);
-        crate::cmd::convert::reload_ops(&s.catalog, id, info, ops, &mut Vec::new(), targets, |target| target == id);
+        let targets = s.catalog.photos().filter(|p| p.id == id || p.copy_of == Some(id)).map(|p| (p.id, p.id == id));
+        crate::cmd::convert::reload_ops(&s.catalog, id, info, ops, &mut Vec::new(), targets, false);
     }
     ops.push(Op::SetLocal { id, local: false });
 }

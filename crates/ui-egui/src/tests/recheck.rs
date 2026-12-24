@@ -158,6 +158,41 @@ fn notice_reload_button_rereads_the_file() {
 }
 
 #[test]
+fn reload_announces_a_deferred_promotion_after_refreshing_the_file() {
+    let dir = Dir(std::env::temp_dir().join(format!("lc-ui-reload-folder-away-{}", std::process::id())));
+    let (mut app, id) = app_with_stale_raw(&dir.0);
+    let folder = dir.0.join("smart-previews");
+    std::fs::create_dir_all(&folder).unwrap();
+    app.session.execute("library.smartPreviewsLocation", &json!({"path": folder.to_string_lossy(), "existing": "leave"})).unwrap();
+    std::fs::rename(folder, dir.0.join("disconnected")).unwrap();
+
+    let native = app.session.media.file_probe.clone().unwrap();
+    app.session.media.file_probe = Some(std::sync::Arc::new(move |path| {
+        let mut info = native(path)?;
+        info.width += 1;
+        Ok(info)
+    }));
+    let before = app.session.catalog.photo(id).unwrap().clone();
+    let ctx = egui::Context::default();
+    app.install_framework(&ctx);
+    ctx.enable_accesskit();
+    app.run("photo.reload", json!({"ids": [id.0]})).unwrap();
+    let frame = ctx.run_pass(Default::default(), |ctx| {
+        assert!(crate::tasks::wait(&mut app, ctx, Duration::from_secs(10)));
+    });
+    let after = app.session.catalog.photo(id).unwrap();
+    assert!(after.width > before.width);
+    assert_eq!((&after.preview_only, &after.preview_checked), (&before.preview_only, &before.preview_checked));
+    let notice = app.ui.toast.as_ref().map(|(text, _, _)| text.as_str());
+    assert!(
+        notice.is_some_and(|text| text.starts_with("Raw development was deferred.") && text.contains("Reconnect the Smart Previews folder")),
+        "{notice:?}"
+    );
+    assert_eq!(live_toast_nodes(&mut app, &ctx), 1);
+    frame.drop_without_applying_deltas();
+}
+
+#[test]
 fn review_grouped_reload_reports_a_cleared_preview_only_copy() {
     for relink in [false, true] {
         let dir = Dir(std::env::temp_dir().join(format!("lc-ui-reload-grouped-{relink}-{}", std::process::id())));

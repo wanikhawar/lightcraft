@@ -1425,7 +1425,7 @@ pub(super) fn promotion_upgrade(
         }
         // A missing custom folder can be a disconnected drive, not evidence that no proxy exists.
         if custom && std::fs::read_dir(&dir).is_err() {
-            return Err("Reconnect the Smart Previews folder and recheck the photo.".into());
+            return Err("Reconnect the Smart Previews folder and try again.".into());
         }
         let mut sensor = (*photo).clone();
         sensor.kind = info.kind;
@@ -1461,12 +1461,12 @@ pub(super) fn promotion_upgrade(
                 return Err("stopped before the Smart Preview was replaced".into());
             }
             let Some(original) = original_only(source) else {
-                return Err("cannot verify the probed original; recheck the photo".into());
+                return Err("Cannot verify the probed original. Try again.".into());
             };
             let crate::media::SourceRef::File { path: original_path, .. } = &original else {
-                return Err("cannot verify the probed original; recheck the photo".into());
+                return Err("Cannot verify the probed original. Try again.".into());
             };
-            let hash = info.content_hash.as_deref().ok_or("cannot verify the probed original; recheck the photo")?;
+            let hash = info.content_hash.as_deref().ok_or("Cannot verify the probed original. Try again.")?;
             let bytes = crate::import::with_verified_source(original_path, hash, || encode_smart(&path, original.load_source()?, lens_key))?;
             Some(bytes)
         } else {
@@ -1521,17 +1521,29 @@ fn smart_jobs(
             break;
         }
         let id = job.id;
+        if let Err(reason) = folder.check() {
+            n.fail(id, reason, state);
+            break;
+        }
         let result = if let Some(retention) = discard {
             discard_smart(job, retention, folder, state, &mut n)
         } else {
             build_smart(dir, job, folder, state, &mut n)
         };
-        if let Err(reason) = result {
-            n.fail(id, reason, state);
-        }
+        let retired = if let Err(reason) = result {
+            let folder_error = folder.check().err();
+            let retired = folder_error.is_some();
+            n.fail(id, folder_error.unwrap_or(reason), state);
+            retired
+        } else {
+            false
+        };
         if let Some((st, task)) = state {
             let done = st.done.fetch_add(1, Ordering::Relaxed).saturating_add(1);
             task.progress(done as u64, st.total as u64);
+        }
+        if retired {
+            break;
         }
     }
     n
@@ -1653,6 +1665,7 @@ fn build_smart_once(
     let mut unavailable = false;
     let mut loaded = false;
     let mut mismatch = false;
+    folder.check()?;
     let prepared = (!newer_target && (!valid || stale)).then(|| {
         let original = source
             .clone()

@@ -30,6 +30,7 @@ pub struct Item {
     /// Same-file family members, including implicit fallback targets.
     pub(crate) source_targets: Vec<PhotoId>,
     pub(crate) promotion_deferred: bool,
+    promotion_warning: Option<String>,
     family: PhotoId,
     library: u64,
     /// The [`plan`] it came from, in the order reloads were started (see [`Tickets`]).
@@ -61,9 +62,8 @@ impl Item {
         self.metadata_targets
             .retain(|id| self.source_targets.contains(id) && s.reload_tickets.metadata_applied.get(id).is_none_or(|latest| *latest <= self.ticket));
         if self.source_is_current(&s.reload_tickets) {
-            crate::cmd::convert::reload_ops(&s.catalog, id, info, ops, changed, self.source_targets.iter().copied(), |id| {
-                self.metadata_targets.contains(&id)
-            });
+            let targets = self.source_targets.iter().copied().map(|id| (id, self.metadata_targets.contains(&id)));
+            crate::cmd::convert::reload_ops(&s.catalog, id, info, ops, changed, targets, self.promotion_warning.is_some());
             return true;
         }
 
@@ -185,6 +185,7 @@ pub(crate) fn plan_ids(s: &mut Session, ids: Vec<PhotoId>) -> Vec<Item> {
                 metadata_targets: vec![id],
                 source_targets: vec![id],
                 promotion_deferred: false,
+                promotion_warning: None,
                 family,
                 library,
                 ticket,
@@ -251,24 +252,22 @@ pub fn probe(
 
 /// The worker step after [`probe`] for photos Reload may promote from preview-only to sensor decoding:
 /// an old Smart Preview without decoder facts could hold the embedded preview's pixels, so a verified
-/// sensor proxy replaces it first. A photo whose proxy cannot be replaced reads as a failed probe and
-/// stays as it is. Cancellation stops new replacements. A completed probe can still be applied
-/// when it requires no replacement. Prepared on the session's thread (it only
-/// captures file references), run on the worker.
+/// sensor proxy replaces it first. A deferred promotion keeps the family's current preview
+/// interpretations while Reload applies the other file facts. Cancellation stops new replacements.
+/// Prepared on the session's thread (it only captures file references), run on the worker.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn upgrade_job(
     s: &mut Session,
     items: &[Item],
-) -> impl FnOnce(&mut [Item], &mut [std::result::Result<ProbeInfo, String>], &AtomicBool) + Send + use<> {
+) -> impl FnOnce(&mut [Item], &[std::result::Result<ProbeInfo, String>], &AtomicBool) + Send + use<> {
     let upgrades = file_upgrades(s, items, false);
     move |items, results, cancel| {
         for (i, _, upgrade) in upgrades {
-            if let (Some(item), Some(result)) = (items.get_mut(i), results.get_mut(i))
-                && let Ok(info) = result
+            if let (Some(item), Some(Ok(info))) = (items.get_mut(i), results.get(i))
+                && item.promotion_warning.is_none()
                 && let Err(reason) = upgrade(info, cancel)
             {
-                item.promotion_deferred = true;
-                *result = Err(reason);
+                item.promotion_warning = Some(reason);
             }
         }
     }
@@ -276,10 +275,7 @@ pub fn upgrade_job(
 
 /// Without Smart Previews on disk there is nothing to replace.
 #[cfg(target_arch = "wasm32")]
-pub fn upgrade_job(
-    _: &mut Session,
-    _: &[Item],
-) -> impl FnOnce(&mut [Item], &mut [std::result::Result<ProbeInfo, String>], &AtomicBool) + Send + use<> {
+pub fn upgrade_job(_: &mut Session, _: &[Item]) -> impl FnOnce(&mut [Item], &[std::result::Result<ProbeInfo, String>], &AtomicBool) + Send + use<> {
     |_, _, _| {}
 }
 
@@ -332,6 +328,7 @@ pub struct Reloaded {
     /// Current targets whose probes succeeded, including photos whose facts were unchanged.
     pub checked: Vec<PhotoId>,
     pub failed: Vec<ReadFailure>,
+    pub warnings: Vec<ReloadWarning>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -341,12 +338,22 @@ pub struct ReadFailure {
     pub error: String,
 }
 
+#[derive(Debug, serde::Serialize)]
+pub struct ReloadWarning {
+    pub id: PhotoId,
+    pub path: String,
+    pub reason: String,
+}
+
 impl Reloaded {
-    /// `{reloaded: [ids], failed?: [{id, path, error}]}`.
+    /// `{reloaded: [ids], failed?: [{id, path, error}], warnings?: [{id, path, reason}]}`.
     pub fn to_json(&self) -> Value {
         let mut value = json!({"reloaded": self.reloaded});
         if !self.failed.is_empty() {
             value["failed"] = json!(self.failed);
+        }
+        if !self.warnings.is_empty() {
+            value["warnings"] = json!(self.warnings);
         }
         value
     }
@@ -379,17 +386,16 @@ pub fn apply(s: &mut Session, items: Vec<Item>, results: Vec<std::result::Result
                     ids.extend(item.source_targets.iter().copied().find(live));
                 }
                 out.failed.extend(ids.into_iter().map(|id| ReadFailure { id, path: item.path.clone(), error: error.clone() }));
-                if item.promotion_deferred {
-                    // The original was read successfully. Fence off older source reads, while
-                    // leaving metadata tickets alone because this result applies no metadata.
-                    item.metadata_targets.clear();
-                    accepted.push(item);
-                }
                 continue;
             }
         };
         if item.read_ops(s, id, &info, &mut ops, &mut out.reloaded) {
             out.checked.extend(item.source_targets.iter().copied());
+            if let Some(reason) = item.promotion_warning.take()
+                && let Some(id) = item.source_targets.iter().copied().find(|id| s.catalog.photo(*id).is_some_and(|p| p.preview_only.is_some()))
+            {
+                out.warnings.push(ReloadWarning { id, path: item.path.clone(), reason });
+            }
         } else {
             out.checked.extend(item.metadata_targets.iter().copied());
         }

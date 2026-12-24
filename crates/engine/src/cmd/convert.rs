@@ -708,6 +708,15 @@ fn stacked_result(mut result: Value, stacked: bool) -> Value {
 /// preview-only photo this version hasn't checked yet: its stamp is refreshed so it isn't probed
 /// again (see [`lightcraft_catalog::Photo::preview_checked`]).
 pub(crate) fn content_op(id: lightcraft_catalog::PhotoId, ph: &lightcraft_catalog::Photo, info: &crate::media::ProbeInfo) -> Option<Op> {
+    content_op_with_preview(id, ph, info, false)
+}
+
+fn content_op_with_preview(
+    id: lightcraft_catalog::PhotoId,
+    ph: &lightcraft_catalog::Photo,
+    info: &crate::media::ProbeInfo,
+    keep_preview: bool,
+) -> Option<Op> {
     // A partial probe must not erase the catalog's classification when it has no format.
     let known_type = !info.format.is_empty();
     let format = if known_type { &info.format } else { &ph.format };
@@ -718,7 +727,7 @@ pub(crate) fn content_op(id: lightcraft_catalog::PhotoId, ph: &lightcraft_catalo
         format: Some(info.format.clone()),
         kind: Some(info.kind),
     });
-    match (classification, content_facts_op(id, ph, format, info)) {
+    match (classification, content_facts_with_preview(id, ph, format, info, keep_preview)) {
         (Some(classification), Some(content)) => Some(Op::Batch { ops: vec![classification, content] }),
         (Some(op), None) | (None, Some(op)) => Some(op),
         (None, None) => None,
@@ -732,7 +741,20 @@ pub(crate) fn content_facts_op(
     format: &str,
     info: &crate::media::ProbeInfo,
 ) -> Option<Op> {
-    let preview_checked = if info.kind == MediaKind::Raw
+    content_facts_with_preview(id, ph, format, info, false)
+}
+
+fn content_facts_with_preview(
+    id: lightcraft_catalog::PhotoId,
+    ph: &lightcraft_catalog::Photo,
+    format: &str,
+    info: &crate::media::ProbeInfo,
+    keep_preview: bool,
+) -> Option<Op> {
+    let preview_only = if keep_preview { &ph.preview_only } else { &info.preview_only };
+    let preview_checked = if keep_preview {
+        ph.content_stamp().to_owned()
+    } else if info.kind == MediaKind::Raw
         && info.preview_only.is_none()
         && !format.eq_ignore_ascii_case("ORF")
         && (ph.preview_only.is_some() || ph.sensor_promoted)
@@ -741,18 +763,14 @@ pub(crate) fn content_facts_op(
     } else {
         lightcraft_catalog::preview_stamp_for(format, &info.preview_only)
     };
-    let same = info.content_hash == ph.content_hash
-        && info.file_size == ph.file_size
-        && (info.width, info.height) == (ph.width, ph.height)
-        && info.preview_only == ph.preview_only
-        && preview_checked == ph.content_stamp();
+    let same = !file_content_changed(ph, info) && *preview_only == ph.preview_only && preview_checked == ph.content_stamp();
     (!same).then(|| Op::SetContent {
         id,
         width: info.width,
         height: info.height,
         file_size: info.file_size,
         content_hash: info.content_hash.clone(),
-        preview_only: info.preview_only.clone(),
+        preview_only: preview_only.clone(),
         preview_checked,
     })
 }
@@ -1007,16 +1025,19 @@ pub(crate) fn reload_ops(
     info: &crate::media::ProbeInfo,
     ops: &mut Vec<Op>,
     changed: &mut Vec<lightcraft_catalog::PhotoId>,
-    targets: impl IntoIterator<Item = lightcraft_catalog::PhotoId>,
-    metadata_target: impl Fn(lightcraft_catalog::PhotoId) -> bool,
+    targets: impl IntoIterator<Item = (lightcraft_catalog::PhotoId, bool)>,
+    keep_preview: bool,
 ) {
     let Some(ph) = cat.photo(id) else { return };
     let mut lookup_changed = false;
     let mut clear_misses = Vec::new();
     // Only current same-file family members share a probe.
-    for c in targets.into_iter().filter_map(|id| cat.photo(id)).filter(|c| shares_reload_source(c, ph)) {
+    for (c, metadata_target) in targets.into_iter().filter_map(|(id, metadata)| cat.photo(id).map(|photo| (photo, metadata))) {
+        if !shares_reload_source(c, ph) {
+            continue;
+        }
         let generated = shares_generated_dng(cat, c, info);
-        let metadata = if metadata_target(c.id) {
+        let metadata = if metadata_target {
             fill_missing_meta_for(c.id, c, info, true, generated)
         } else {
             // Repair recognizable legacy shutter values without filling a copy's independent metadata.
@@ -1036,10 +1057,11 @@ pub(crate) fn reload_ops(
             .unwrap_or(&c.meta.camera);
         let wb = reload_wb_op(c, info, camera, true);
         let lens = lens_ops(c.id, c, info);
-        lookup_changed |= file_changed(c, info) || !lens.is_empty() || lookup_meta_changed(c, &metadata);
+        let source_changed = if keep_preview { file_content_changed(c, info) } else { file_changed(c, info) };
+        lookup_changed |= source_changed || !lens.is_empty() || lookup_meta_changed(c, &metadata);
         clear_misses.extend(clear_lens_miss(c));
         let before = ops.len();
-        ops.extend(content_op(c.id, c, info).into_iter().chain(metadata).chain(lens).chain(wb));
+        ops.extend(content_op_with_preview(c.id, c, info, keep_preview).into_iter().chain(metadata).chain(lens).chain(wb));
         if ops.len() != before {
             changed.push(c.id);
         }
@@ -1078,10 +1100,11 @@ pub(crate) fn lookup_meta_changed(ph: &lightcraft_catalog::Photo, metadata: &[Op
 /// leaves out [`lightcraft_catalog::Photo::preview_checked`] and the wording of a preview-only reason: those follow
 /// the app version that read the file (an update rechecks ORFs and undecodable raws), not the file.
 pub(crate) fn file_changed(ph: &lightcraft_catalog::Photo, info: &crate::media::ProbeInfo) -> bool {
-    info.content_hash != ph.content_hash
-        || info.file_size != ph.file_size
-        || (info.width, info.height) != (ph.width, ph.height)
-        || info.preview_only.is_some() != ph.preview_only.is_some()
+    file_content_changed(ph, info) || info.preview_only.is_some() != ph.preview_only.is_some()
+}
+
+fn file_content_changed(ph: &lightcraft_catalog::Photo, info: &crate::media::ProbeInfo) -> bool {
+    info.content_hash != ph.content_hash || info.file_size != ph.file_size || (info.width, info.height) != (ph.width, ph.height)
 }
 
 /// The ops that drop the remembered lens miss ([`lightcraft_catalog::Photo::lens_checked`]) of each photo of `ids`
@@ -1110,7 +1133,7 @@ pub(crate) fn shares_reload_source(a: &lightcraft_catalog::Photo, b: &lightcraft
 
 /// Re-read photos whose files changed on disk (an external editor saved them): new size,
 /// dimensions and content hash, cached sources dropped. The app runs the same steps
-/// ([`crate::cmd::reload`]) with the files read on a worker thread. → {reloaded: [ids], failed?: [{id, path, error}]}
+/// ([`crate::cmd::reload`]) with the files read on a worker thread.
 fn reload(s: &mut Session, p: &Value) -> Result<Value> {
     use crate::cmd::reload as r;
     let mut items = r::plan(s, p)?;
@@ -1120,8 +1143,8 @@ fn reload(s: &mut Session, p: &Value) -> Result<Value> {
     let probe = r::file_probe(s).ok_or_else(|| bad("photo.reload", "this session has no file access"))?;
     let upgrade = r::upgrade_job(s, &items);
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let mut results = r::probe(Some(&probe), &items, &cancel, &|_| {});
-    upgrade(&mut items, &mut results, &cancel);
+    let results = r::probe(Some(&probe), &items, &cancel, &|_| {});
+    upgrade(&mut items, &results, &cancel);
     Ok(r::apply(s, items, results)?.to_json())
 }
 
@@ -1189,7 +1212,7 @@ pub fn edit_specs() -> Vec<CommandSpec> {
                 "Reload from Disk",
                 ["Photo"],
                 None,
-                "{ids?} — re-read photos whose files changed on disk (e.g. saved by an external editor), or raws shown from their embedded preview that can be decoded now; camera fields the catalog lacks are filled in, and so is the lens data the file carries (an untouched photo then gets its lens correction turned on as import would; an edited one keeps its settings); in the app the files are read in the background (activity row `reload`, cancellable), and the reply is {background: true, count} unless `wait: true`; a session without file access rejects file targets → {reloaded, failed?: [{id, path, error}]}",
+                "{ids?} — re-read photos whose files changed on disk (e.g. saved by an external editor), or raws shown from their embedded preview that can be decoded now; camera fields the catalog lacks are filled in, and so is the lens data the file carries (an untouched photo then gets its lens correction turned on as import would; an edited one keeps its settings); in the app the files are read in the background (activity row `reload`, cancellable), and the reply is {background: true, count} unless `wait: true`; a session without file access rejects file targets → {reloaded, failed?: [{id, path, error}], warnings?: [{id, path, reason}]}",
                 has_selection,
                 reload
             )
@@ -1375,7 +1398,7 @@ mod tests {
         info.content_hash = Some("old".into());
         let mut ops = Vec::new();
         let mut changed = Vec::new();
-        reload_ops(&cat, id, &info, &mut ops, &mut changed, cat.photos().map(|p| p.id), |target| target == id);
+        reload_ops(&cat, id, &info, &mut ops, &mut changed, cat.photos().map(|p| (p.id, p.id == id)), false);
         let recipes: Vec<_> = ops
             .iter()
             .filter_map(|op| match op {
@@ -1438,7 +1461,7 @@ mod tests {
         let mut info = crate::media::ProbeInfo { content_hash: Some("dng".into()), ..Default::default() };
         info.meta.fuji_recipe_known = true;
         let (mut ops, mut changed) = (Vec::new(), Vec::new());
-        reload_ops(&cat, id, &info, &mut ops, &mut changed, cat.photos().map(|p| p.id), |_| true);
+        reload_ops(&cat, id, &info, &mut ops, &mut changed, cat.photos().map(|p| (p.id, true)), false);
         assert!(ops.iter().all(|op| !matches!(op, Op::SetMeta { .. })), "{ops:?}");
         assert!(fill_missing_meta(id, &original, &info, true).is_empty());
 
@@ -1551,7 +1574,7 @@ mod tests {
         info.meta.title = "File title".into();
         let mut ops = Vec::new();
         let mut changed = Vec::new();
-        reload_ops(&cat, source.id, &info, &mut ops, &mut changed, cat.photos().map(|p| p.id), |id| id == source.id);
+        reload_ops(&cat, source.id, &info, &mut ops, &mut changed, cat.photos().map(|p| (p.id, p.id == source.id)), false);
         for op in ops {
             cat.apply(op).unwrap();
         }
@@ -1851,7 +1874,7 @@ mod tests {
             crate::media::ProbeInfo { width: 8, height: 8, format: "PNG".into(), kind: lightcraft_catalog::MediaKind::Image, ..Default::default() };
         let mut ops = Vec::new();
         let mut changed = Vec::new();
-        reload_ops(&cat, original.id, &info, &mut ops, &mut changed, cat.photos().map(|p| p.id), |id| id == original.id);
+        reload_ops(&cat, original.id, &info, &mut ops, &mut changed, cat.photos().map(|p| (p.id, p.id == original.id)), false);
         cat.apply(Op::Batch { ops }).unwrap();
         for id in [1, 2] {
             let p = cat.photo(PhotoId(id)).unwrap();

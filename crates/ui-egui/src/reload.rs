@@ -62,8 +62,8 @@ pub fn command(app: &mut LightcraftApp, p: &Value) -> Option<Result<Value, Strin
     let work = move |task: lightcraft_engine::activity::TaskHandle| {
         let total = items.len() as u64;
         task.progress(0, total);
-        let mut results = reload::probe(Some(&probe), &items, &flag, &|done| task.progress(done as u64, total));
-        upgrade(&mut items, &mut results, &flag);
+        let results = reload::probe(Some(&probe), &items, &flag, &|done| task.progress(done as u64, total));
+        upgrade(&mut items, &results, &flag);
         (items, results)
     };
     let done = move |app: &mut LightcraftApp, ctx: &egui::Context, (items, results): (Vec<reload::Item>, _)| {
@@ -78,6 +78,7 @@ pub fn command(app: &mut LightcraftApp, p: &Value) -> Option<Result<Value, Strin
         let mut cleared = 0;
         let mut still_preview_only = false;
         let mut failed = None;
+        let mut warning = None;
         // as the command: one undo step, the durable save and the automatic XMP sidecar write
         if let Err(e) = app.session.execute_fn("photo.reload", |s| {
             let out = reload::apply(s, items, results)?;
@@ -85,30 +86,38 @@ pub fn command(app: &mut LightcraftApp, p: &Value) -> Option<Result<Value, Strin
             still_preview_only =
                 out.checked.iter().any(|id| preview_only.contains(id) && s.catalog.photo(*id).is_some_and(|ph| ph.preview_only.is_some()));
             failed = out.failed.first().map(|failure| (out.failed.len(), failure.error.clone()));
+            warning = out.warnings.first().map(|first| first.reason.clone());
             Ok(out.to_json())
         }) {
             return report_error(app, ctx, e.to_string());
         }
         // stopped before the files were read: they weren't tried again, so say nothing about them
         // (a raw that did decode before the stop is still reported)
-        if stopped.load(std::sync::atomic::Ordering::Relaxed) && cleared == 0 {
+        let stopped = stopped.load(std::sync::atomic::Ordering::Relaxed);
+        if stopped && cleared == 0 {
             return;
+        }
+        let warning = warning.map(|reason| crate::i18n::tr_format!("Raw development was deferred. {reason}", reason = reason));
+        if !stopped && let Some((n, error)) = failed {
+            let details = match warning {
+                Some(warning) => format!("{error}\n{warning}"),
+                None => error,
+            };
+            return report_read_failures(app, ctx, n, &details);
         }
         let message = match (count, preview_only.len(), cleared) {
             (1, 1, 1) => Some(crate::i18n::tr("This raw is now developed from its raw data").to_string()),
-            (1, 1, _) if still_preview_only => Some(crate::i18n::tr("This raw variant still can't be decoded").to_string()),
+            (1, 1, _) if still_preview_only && warning.is_none() => Some(crate::i18n::tr("This raw variant still can't be decoded").to_string()),
             (_, _, 0) => None,
             (_, _, 1) => Some(crate::i18n::tr("1 raw can now be developed from its raw data").to_string()),
             (_, _, n) => Some(crate::i18n::tr_format!("{n} raws can now be developed from their raw data", n = n)),
         };
+        let message = match (message, warning) {
+            (Some(message), Some(warning)) => Some(format!("{message}. {warning}")),
+            (message, warning) => message.or(warning),
+        };
         if let Some(message) = message {
             app.toast(ctx, message);
-        }
-        // last, so the error is the toast that stays
-        if !stopped.load(std::sync::atomic::Ordering::Relaxed)
-            && let Some((n, error)) = failed
-        {
-            report_read_failures(app, ctx, n, &error);
         }
     };
     if let Err(e) = crate::tasks::spawn_tracked(app, LABEL, "reload", cancel, work, done) {

@@ -847,16 +847,23 @@ fn an_existing_sensor_proxy_can_be_reused_only_in_the_current_folder() {
 fn a_background_build_cannot_write_after_its_library_is_retired() {
     let mut x = Lib::new("build-retired", true);
     let target = crate::smart::sharded_file_path(&x.smart_dir(), &x.photo());
+    let mut ids = vec![x.id.0];
+    for _ in 0..2 {
+        let copy = x.s.execute("photo.virtualCopy", &json!({"id": x.id.0})).unwrap();
+        ids.push(copy["ids"][0].as_u64().unwrap());
+    }
     let native = x.s.media.file_loader.clone().unwrap();
     let (entered, receive_entered) = mpsc::channel();
     let (release, receive_release) = mpsc::channel();
-    let receive_release = Mutex::new(receive_release);
+    let first = Mutex::new(Some(receive_release));
     x.s.media.file_loader = Some(Arc::new(move |path, edge, options| {
         entered.send(()).unwrap();
-        receive_release.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
+        if let Some(release) = first.lock().unwrap().take() {
+            release.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
         native(path, edge, options)
     }));
-    x.s.execute("library.smartPreviews", &json!({"id": x.id.0, "background": true})).unwrap();
+    x.s.execute("library.smartPreviews", &json!({"ids": ids, "background": true})).unwrap();
     let work = x.s.preview_build.as_ref().unwrap().clone();
     receive_entered.recv_timeout(Duration::from_secs(10)).unwrap();
     x.s.open_library(x.dir.join("other-library"), false).unwrap();
@@ -868,6 +875,10 @@ fn a_background_build_cannot_write_after_its_library_is_retired() {
         std::thread::yield_now();
     }
     assert!(!target.exists(), "the retired worker did not write to the previous library");
+    assert!(receive_entered.try_recv().is_err(), "the retired worker never decoded the remaining originals");
+    let progress = work.json();
+    assert_eq!(progress["failed"], 1, "{progress}");
+    assert!(progress["error"].as_str().unwrap().contains("folder changed"), "{progress}");
 }
 
 #[test]
@@ -891,6 +902,56 @@ fn a_folder_change_fences_off_a_promotion_that_was_already_prepared() {
 }
 
 #[test]
+fn reload_refreshes_a_family_when_the_smart_previews_folder_is_disconnected() {
+    let mut x = Lib::new("reload-folder-away", false);
+    let copy = x.s.execute("photo.virtualCopy", &json!({"id": x.id.0})).unwrap();
+    let copy = PhotoId(copy["ids"][0].as_u64().unwrap());
+    let p = x.photo();
+    x.s.apply_system(Op::SetContent {
+        id: copy,
+        width: p.width,
+        height: p.height,
+        file_size: p.file_size,
+        content_hash: p.content_hash.clone(),
+        preview_only: Some("older copy decoder".into()),
+        preview_checked: "previous check".into(),
+    })
+    .unwrap();
+    let before = [p, x.s.catalog.photo(copy).unwrap().clone()];
+
+    let dir = x.dir.join("smart-previews");
+    std::fs::create_dir_all(&dir).unwrap();
+    x.s.execute("library.smartPreviewsLocation", &json!({"path": dir.to_string_lossy(), "existing": "leave"})).unwrap();
+    std::fs::rename(&dir, x.dir.join("disconnected")).unwrap();
+    let native = x.s.media.file_probe.clone().unwrap();
+    x.s.media.file_probe = Some(Arc::new(move |path| {
+        let mut info = native(path)?;
+        info.width += 1;
+        info.file_size += 1;
+        info.content_hash = Some("updated source".into());
+        info.meta.iso = Some(640);
+        info.as_shot_wb = Some((5100.0, 8.0));
+        info.embedded_lens = Some(lightcraft_develop::EmbeddedLens::default());
+        Ok(info)
+    }));
+    let report = x.s.execute("photo.reload", &json!({"ids": [x.id.0, copy.0]})).unwrap();
+    assert_eq!(report["reloaded"], json!([x.id.0, copy.0]), "{report}");
+    assert!(report.get("failed").is_none(), "{report}");
+    let warnings = report["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{report}");
+    assert!(warnings[0]["reason"].as_str().unwrap().contains("Reconnect the Smart Previews folder"), "{report}");
+    for old in before {
+        let photo = x.s.catalog.photo(old.id).unwrap();
+        assert!(photo.width > old.width && photo.file_size > old.file_size);
+        assert_ne!(photo.content_hash, old.content_hash);
+        assert_eq!(photo.meta.iso, Some(640));
+        assert_eq!(photo.as_shot_wb, Some((5100.0, 8.0)));
+        assert!(photo.embedded_lens.is_some());
+        assert_eq!((&photo.preview_only, &photo.preview_checked), (&old.preview_only, &old.preview_checked));
+    }
+}
+
+#[test]
 fn a_newer_verified_reload_with_a_deferred_promotion_supersedes_an_older_reload() {
     use crate::cmd::reload;
     use std::sync::atomic::AtomicBool;
@@ -901,15 +962,16 @@ fn a_newer_verified_reload_with_a_deferred_promotion_supersedes_an_older_reload(
     let probe = reload::file_probe(&x.s).unwrap();
     let mut older = reload::plan(&mut x.s, &params).unwrap();
     let upgrade = reload::upgrade_job(&mut x.s, &older);
-    let mut older_results = reload::probe(Some(&probe), &older, &cancel, &|_| {});
-    upgrade(&mut older, &mut older_results, &cancel);
+    let older_results = reload::probe(Some(&probe), &older, &cancel, &|_| {});
+    upgrade(&mut older, &older_results, &cancel);
     assert!(older_results[0].is_ok());
 
     let legacy = old_path(&x.smart_dir(), &x.photo(), true);
     write_pre_facts_proxy(&legacy, Some(2));
     x.s.media.file_loader = Some(Arc::new(|_, _, _| Err("sensor read interrupted".into())));
     let deferred = x.s.execute("photo.reload", &params).unwrap();
-    assert!(deferred.to_string().contains("sensor read interrupted"), "{deferred}");
+    assert!(deferred["warnings"][0]["reason"].as_str().unwrap().contains("sensor read interrupted"), "{deferred}");
+    assert!(deferred.get("failed").is_none(), "{deferred}");
 
     let report = reload::apply(&mut x.s, older, older_results).unwrap();
     assert!(report.reloaded.is_empty());
