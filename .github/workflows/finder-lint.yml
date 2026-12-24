@@ -1,0 +1,50 @@
+name: Supplementary Finder checks
+on:
+  push:
+    branches: ['scratch/finder-lint-3596-*']
+permissions:
+  contents: read
+jobs:
+  lint:
+    if: github.repository == 'wanikhawar/lightcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      EXPECTED_COMMIT: 7bb83065b90697b7ba7b4e093265dd3108495cf5
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.EXPECTED_COMMIT }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          path: craft-fonts
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@c8902faed67eb8edb748cd663c1ed2afef0dcb86
+      - uses: step-security/dtolnay-rust-toolchain@b359fd585504ce357228f3cd44e1f2b184083459
+        with:
+          toolchain: stable
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - name: Set up Linux dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          sudo apt-get update -qq
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers libgl1-mesa-dev libdbus-1-dev
+      - name: Lint both changed packages with stable Clippy
+        run: cargo clippy --locked -p lightcraft -p lightcraft-ui-egui --all-targets --no-deps --keep-going -- -D warnings
+      - name: Verify layering, assets, root attributes and parity
+        if: always()
+        run: |
+          cargo xtask layers
+          cargo xtask assets
+          cargo xtask roots
+          cargo xtask parity
+      - name: Verify WebAssembly
+        if: always()
+        run: cargo xtask wasm
