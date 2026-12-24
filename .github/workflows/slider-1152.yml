@@ -1,0 +1,172 @@
+name: Compare slider frame times on 67k photos
+on:
+  push:
+    branches: ['scratch/slider-1152-measure-*']
+permissions:
+  contents: read
+jobs:
+  timing:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      tools: ""
+      timeout-minutes: 80
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      dev-strip: true
+      dev-debug: "0"
+      cache-workspace-crates: false
+      packages: >-
+        pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
+        libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+        libgl1-mesa-dev libdbus-1-dev
+      command: |
+        set -euo pipefail
+        git fetch --quiet --no-tags --depth=3 origin "$GITHUB_SHA"
+        test "$(git rev-parse HEAD^)" = "c7c37267248a5366f6d311e5dcf91e6471a9f47f"
+        test "$(git rev-parse HEAD^^2)" = "0cdd05c018baa40b1c544ab4183f123598c8833b"
+        export CARGO_PROFILE_RELEASE_DEBUG=0
+        export CARGO_PROFILE_RELEASE_STRIP=debuginfo
+        cat > "$RUNNER_TEMP/probe.rs" <<'RUST'
+
+
+        #[test]
+        fn slider_1152_probe() {
+            const PHOTOS: u64 = 67_000;
+            const ROUNDS: usize = 10;
+            const TICKS: u32 = 40;
+            const TIMEOUT: Duration = Duration::from_secs(120);
+
+            let mut session = lightcraft_engine::Session::new();
+            let ops = (0..PHOTOS)
+                .map(|i| {
+                    let name = format!("IMG_{i:06}.jpg");
+                    let (width, height) = if i % 5 == 4 { (4000, 6000) } else { (6000, 4000) };
+                    let mut photo = Photo::new(
+                        PhotoId(i + 1),
+                        Source::Demo { scene: 1 + (i % 20) as u32 },
+                        &name,
+                        "JPEG",
+                        width,
+                        height,
+                        "2026-12-01T00:00:00",
+                    );
+                    let day = i / 400;
+                    let within_day = i % 400;
+                    photo.captured = Some(format!(
+                        "2025-{:02}-{:02}T10:{:02}:{:02}",
+                        day / 28 + 1,
+                        day % 28 + 1,
+                        within_day / 60,
+                        within_day % 60
+                    ));
+                    photo.meta.keywords = vec![format!("keyword {:03}", i % 300)];
+                    Op::AddPhoto { photo: Box::new(photo) }
+                })
+                .collect();
+            session.catalog.apply(Op::Batch { ops }).unwrap();
+            let album = session
+                .execute(
+                    "album.createSmart",
+                    &json!({"name": "Has Edits", "rules": {"ruleSet": {"match": "all", "rules": [{"field": "edited", "op": "is", "value": true}]}}}),
+                )
+                .unwrap();
+            assert_eq!(album["count"], 0);
+            let album_id = lightcraft_catalog::AlbumId(album["id"].as_u64().unwrap());
+
+            session.execute("library.source", &json!({"kind": "all"})).unwrap();
+            session.execute("library.sort", &json!({"key": "captureDate", "ascending": false, "group": "day"})).unwrap();
+            assert_eq!(session.visible().len(), PHOTOS as usize);
+            let id = session.visible()[0];
+            assert_eq!(id, PhotoId(PHOTOS), "the newest photo comes first");
+            session.execute("library.select", &json!({"ids": [id.0]})).unwrap();
+
+            let app = LightcraftApp::new(session, Services { png: None, ..Default::default() });
+            let mut h = Headless::new(app, [1600.0, 1000.0], 1.0);
+            h.app.ui.filmstrip = false;
+            h.app.ui.thumb_size = 160.0;
+            h.app.ui.settings.reduce_motion = Some(true);
+            h.app.ui.settings.background_prep.library.previews = false;
+            h.app.ui.settings.background_prep.library.ahead = 0;
+            h.app.ui.sidebar.reveal(crate::sidebar::SidebarSection::Albums);
+
+            let ui = |h: &mut Headless, command: &str| {
+                let result = h.request("engine.execute", json!({"command": command, "params": {}}), TIMEOUT);
+                assert_eq!(result["ok"], true, "{command}: {result}");
+            };
+            let expose = |h: &mut Headless, value: f64| {
+                h.app.run("develop.set", json!({"control": "light.exposure", "value": value})).unwrap();
+            };
+
+            use crate::state::{RightPanel, ViewMode};
+            for (name, view, command, panels) in [
+                ("Photo Grid alone", ViewMode::PhotoGrid, "view.photoGrid", false),
+                ("Square Grid alone", ViewMode::SquareGrid, "view.squareGrid", false),
+                ("Photo Grid with left and Keywords panels", ViewMode::PhotoGrid, "view.photoGrid", true),
+                ("Square Grid with left and Keywords panels", ViewMode::SquareGrid, "view.squareGrid", true),
+            ] {
+                ui(&mut h, command);
+                if h.app.ui.left_panel != panels {
+                    ui(&mut h, "view.leftPanel");
+                }
+                let right = if panels { RightPanel::Keywords } else { RightPanel::None };
+                if h.app.ui.right != right {
+                    ui(&mut h, if panels { "panel.keywords" } else { "panel.close" });
+                }
+                assert!(h.settle(TIMEOUT), "{name}: grid did not settle");
+                assert_eq!(h.app.ui.view, view);
+                assert_eq!(h.app.ui.left_panel, panels);
+                assert_eq!(h.app.ui.right, right);
+                assert!(!h.app.ui.filmstrip);
+                assert_eq!(h.app.session.source, lightcraft_engine::LibrarySource::All);
+                assert_eq!(h.app.session.sort.key, lightcraft_catalog::SortKey::CaptureDate);
+                assert_eq!(h.app.session.visible().len(), PHOTOS as usize);
+                assert_eq!(h.app.session.selection.active, Some(id));
+                let thumb = format!("thumb:{}", id.0);
+                assert!(h.app.widgets.iter().any(|(widget, _)| widget == &thumb), "{name}: active photo was not drawn");
+                assert!(h.app.renderer.thumb(id).is_some(), "{name}: active thumbnail did not load");
+                if panels {
+                    assert!(crate::docking::exposed(&h.app, crate::docking::Panel::Tools));
+                    let row = format!("source:album:{}", album_id.0);
+                    assert!(h.app.widgets.iter().any(|(widget, _)| widget == &row), "{name}: smart album was not drawn");
+                }
+
+                h.app.run("develop.beginInteraction", json!({"label": "Exposure"})).unwrap();
+                for value in [0.0625, 0.09375, 0.125] {
+                    expose(&mut h, value);
+                    h.step();
+                }
+                h.app.run("develop.endInteraction", json!({})).unwrap();
+                assert!(h.settle(TIMEOUT), "{name}: warm-up did not settle");
+                assert_eq!(h.app.session.catalog.album_count(album_id), 1);
+
+                let mut frames = Vec::with_capacity(ROUNDS * TICKS as usize);
+                for round in 0..ROUNDS {
+                    h.app.run("develop.beginInteraction", json!({"label": "Exposure"})).unwrap();
+                    assert_eq!(h.app.session.interaction.as_ref().map(|edit| edit.photo), Some(id));
+                    for tick in 0..TICKS {
+                        let offset = if round % 2 == 0 { tick + 1 } else { TICKS - tick - 1 };
+                        expose(&mut h, 0.125 + f64::from(offset) / 64.0);
+                        let start = Instant::now();
+                        h.step();
+                        frames.push(start.elapsed());
+                    }
+                    assert_eq!(h.app.session.interaction.as_ref().map(|edit| edit.photo), Some(id));
+                    h.app.run("develop.endInteraction", json!({})).unwrap();
+                }
+                assert_eq!(h.app.session.develop_of(id).unwrap().light.exposure, 0.125);
+                frames.sort_unstable();
+                let middle = frames.len() / 2;
+                let median = (ms(frames[middle - 1]) + ms(frames[middle])) / 2.0;
+                eprintln!("slider_1152_probe | {name} | median {median:.3} ms | {ROUNDS} rounds x {TICKS} ticks");
+            }
+        }
+
+        RUST
+        file=crates/ui-egui/src/tests/view_cost.rs
+        for rev in 0cdd05c018baa40b1c544ab4183f123598c8833b c7c37267248a5366f6d311e5dcf91e6471a9f47f; do
+          git checkout --detach "$rev"
+          echo "Benchmarking $(git rev-parse HEAD)"
+          cat "$RUNNER_TEMP/probe.rs" >> "$file"
+          cargo test --release --locked -p lightcraft-ui-egui --lib slider_1152_probe -- --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/$rev.log"
+          grep -q '1 passed' "$RUNNER_TEMP/$rev.log"
+          git restore "$file"
+        done
