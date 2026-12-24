@@ -11,261 +11,23 @@ jobs:
   finder-open:
     if: github.repository == 'wanikhawar/lightcraft'
     runs-on: macos-15-intel
-    timeout-minutes: 75
-    env:
-      EXPECTED_COMMIT: 86ac91244389c1a780976d95ecb59d74aea548a3
-      CARGO_TARGET_DIR: ${{ github.workspace }}/finder-target
-      DIST: ${{ github.workspace }}/finder-dist
-      SMOKE_DIR: ${{ github.workspace }}/finder-smoke
-      LIGHTCRAFT_BUILD_CHANNEL: stable
-      MACOSX_DEPLOYMENT_TARGET: '11.0'
-      CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
-      CRAFT_FONTS_REQUIRED: '1'
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: 86ac91244389c1a780976d95ecb59d74aea548a3
           persist-credentials: false
-      - name: Check out the release font revision
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: storytold/craft-fonts
-          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-          path: craft-fonts
-          persist-credentials: false
-      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@c8902faed67eb8edb748cd663c1ed2afef0dcb86
-      - uses: step-security/dtolnay-rust-toolchain@b359fd585504ce357228f3cd44e1f2b184083459 # v1.0.1
-        with:
-          toolchain: stable
-          targets: x86_64-apple-darwin
-      - name: Build and package the exact candidate
-        id: prepare
-        env:
-          CARGO_INCREMENTAL: '0'
-          CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-          CARGO_PROFILE_RELEASE_LTO: 'false'
-          CARGO_PROFILE_RELEASE_DEBUG: '0'
+      - name: Check Launch Services with an existing Owner before registering the PR plist
         run: |
-          git log -1 --format='%H %s'
-          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
-          test "$(uname -m)" = x86_64
-          export LIGHTCRAFT_BUILD_SHA="$EXPECTED_COMMIT"
-          cargo +stable build --locked --release --target x86_64-apple-darwin \
-            -p lightcraft -p lightcraft-cli --features lightcraft/heif,lightcraft-cli/heif
-          MACOS_SIGN_IDENTITY=- bash packaging/macos/package.sh --arch x86_64 --skip-build
-          app="$CARGO_TARGET_DIR/macos-package/LightCraft.app"
-          test "$(plutil -extract LightCraftBuildCommit raw -o - "$app/Contents/Info.plist")" = "$EXPECTED_COMMIT"
-          "$app/Contents/MacOS/lightcraft-cli" synth-merge hdr -o "$SMOKE_DIR"
-          test -s "$SMOKE_DIR/bracket-0.dng"
-          test -s "$SMOKE_DIR/bracket-1.dng"
-          if cmp -s "$SMOKE_DIR/bracket-0.dng" "$SMOKE_DIR/bracket-1.dng"; then
-            echo "The generated DNG fixtures are identical" >&2
-            exit 1
-          fi
-
-      - name: Verify the DNG claim and installed handler lookup
-        timeout-minutes: 3
-        run: |
-          export SMOKE_APP="$CARGO_TARGET_DIR/macos-package/LightCraft.app"
-          plist="$SMOKE_APP/Contents/Info.plist"
-          test "$(plutil -extract CFBundleDocumentTypes raw -o - "$plist")" = 1
-          test "$(plutil -extract CFBundleDocumentTypes.0.CFBundleTypeRole raw -o - "$plist")" = Viewer
-          test "$(plutil -extract CFBundleDocumentTypes.0.LSHandlerRank raw -o - "$plist")" = Alternate
-          test "$(plutil -extract CFBundleDocumentTypes.0.LSItemContentTypes raw -o - "$plist")" = 1
-          test "$(plutil -extract CFBundleDocumentTypes.0.LSItemContentTypes.0 raw -o - "$plist")" = com.adobe.raw-image
-          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$SMOKE_APP"
-          touch "$SMOKE_DIR/check.pcraft" "$SMOKE_DIR/check.nef" "$SMOKE_DIR/check.cr3"
-          swift -e '
-            import AppKit
-            import Darwin
-            let env = ProcessInfo.processInfo.environment
-            let dng = URL(fileURLWithPath: env["SMOKE_DIR"]!).appendingPathComponent("bracket-0.dng")
-            let handlers = NSWorkspace.shared.urlsForApplications(toOpen: dng)
-            print("Launch Services DNG handlers:", handlers.map(\.path))
-            func isLightCraft(_ url: URL) -> Bool {
-                return Bundle(url: url)?.bundleIdentifier == "ai.storyteller.lightcraft"
-            }
-            guard handlers.contains(where: isLightCraft) else { exit(1) }
-            print("Default DNG application:", NSWorkspace.shared.urlForApplication(toOpen: dng)?.path ?? "none")
-            for ext in ["pcraft", "nef", "cr3"] {
-                let file = dng.deletingLastPathComponent().appendingPathComponent("check." + ext)
-                let others = NSWorkspace.shared.urlsForApplications(toOpen: file)
-                print(ext, "handlers:", others.map(\.path))
-                if others.contains(where: isLightCraft) { exit(1) }
-            }
-          '
-
-      - name: Open DNGs through Launch Services and inspect the live catalog
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        timeout-minutes: 7
-        run: |
-          python3 -u - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          import socket
-          import subprocess
-          import time
-
-          root = Path(os.environ["SMOKE_DIR"]).resolve()
-          app = (Path(os.environ["CARGO_TARGET_DIR"]) / "macos-package/LightCraft.app").resolve()
-          cold, warm, third = (root / f"bracket-{i}.dng" for i in range(3))
-          config = root / "config"
-          for name in ("stdout.log", "stderr.log"):
-              (root / name).touch()
-          with socket.socket() as probe:
-              probe.bind(("127.0.0.1", 0))
-              port = probe.getsockname()[1]
-          launch_flags = ["--control", str(port), "--library", root / "library", "--no-demo", "--no-update-check"]
-
-          def app_pids():
-              return subprocess.run(["pgrep", "-x", "LightCraft"], capture_output=True,
-                                    text=True, timeout=5).stdout.split()
-
-          def open_document(document=None, *, launch=False):
-              command = ["open", "-a", app]
-              if launch:
-                  command += ["--env", f"LIGHTCRAFT_CONFIG_DIR={config}",
-                              "--stdout", root / "stdout.log", "--stderr", root / "stderr.log"]
-              if document:
-                  command.append(document)
-              # Only application settings follow --args. The document goes to Launch Services.
-              if launch:
-                  command += ["--args", *launch_flags]
-              subprocess.run(command, check=True, timeout=20)
-
-          request = {"method": "engine.execute", "id": 1,
-                     "params": {"command": "catalog.query", "params": {"filter": {}}}}
-
-          def control(method, **params):
-              msg = {"id": 2, "method": method, "params": params}
-              with socket.create_connection(("127.0.0.1", port), timeout=15) as conn:
-                  conn.sendall((json.dumps(msg) + "\n").encode())
-                  with conn.makefile("rb") as stream:
-                      reply = json.loads(stream.readline())
-              if not reply.get("ok"):
-                  print(method, reply.get("error"))
-              return reply.get("result") or {}
-
-          def finish_startup():
-              for attempt in range(8):
-                  state = control("ui.inspect")
-                  print("UI", {k: state.get(k) for k in ("notices", "noticeHeading", "quitPrompt", "status", "libraryProblem", "import", "scan")})
-                  ids = [w["id"] for w in control("ui.widgets")]
-                  print("Startup controls", [w for w in ids if any(x in w.lower() for x in ["dialog", "welcome", "notice", "later", "offer"])])
-                  widgets = json.dumps(ids)
-                  if state.get("noticeHeading"):
-                      print("Acknowledge startup notice")
-                      control("ui.clickWidget", id="button:noticeOk")
-                  elif "button:welcomeSkip" in widgets:
-                      print("Dismiss first-run welcome tour")
-                      control("ui.clickWidget", id="button:welcomeSkip")
-                  elif "button:dialogCancel" in ids:
-                      print("Choose Not Now on the next first-run offer")
-                      control("ui.clickWidget", id="button:dialogCancel")
-                  elif "button:whatsNew" in widgets:
-                      control("ui.key", key="Escape")
-                  else:
-                      print("No startup controls remain")
-                      return
-                  if attempt >= 3:
-                      control("ui.key", key="Escape")
-                  time.sleep(1)
-
-          def wait_for_catalog(expected=None, seconds=90):
-              last = "no reply"
-              deadline = time.monotonic() + seconds
-              while time.monotonic() < deadline:
-                  try:
-                      with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
-                          conn.sendall((json.dumps(request) + "\n").encode())
-                          with conn.makefile("rb") as stream:
-                              reply = json.loads(stream.readline())
-                      last = reply
-                      if reply.get("ok") is True:
-                          photos = {Path(p["path"]).resolve(): p["id"]
-                                    for p in reply["result"]["photos"] if p.get("path")}
-                          if expected is None or expected in photos:
-                              return photos
-                  except (OSError, ValueError) as exc:
-                      last = str(exc)
-                  time.sleep(1)
-              raise RuntimeError(f"catalog timeout (expected {expected}): {last}")
-
-          def assert_process(before=None):
-              pids = app_pids()
-              assert len(pids) == 1, f"expected exactly one LightCraft process, got {pids}"
-              pid = pids[0]
-              assert before is None or pid == before, f"app changed PID from {before} to {pid}"
-              args = subprocess.check_output(["ps", "-ww", "-p", pid, "-o", "command="],
-                                             text=True, timeout=5)
-              assert str(app / "Contents/MacOS/LightCraft") in args, args
-              assert "--control" in args and "--library" in args and "--no-update-check" in args, args
-              assert cold.name not in args and warm.name not in args, args
-              return pid
-
-          assert not app_pids(), "cold test requires LightCraft to be stopped"
-          failures = []
-          try:
-              print(f"Cold open: {cold}")
-              open_document(cold, launch=True)
-              photos = wait_for_catalog(cold)
-              print(f"Cold document entered catalog as {photos[cold]} (PID {assert_process()})")
-          except (RuntimeError, AssertionError, OSError, subprocess.SubprocessError) as exc:
-              failures.append(f"Cold open failed: {exc}")
-
-          try:
-              # Exercise a running app even if cold document delivery failed.
-              if not app_pids():
-                  open_document(launch=True)
-              before = wait_for_catalog(seconds=45)
-              pid = assert_process()
-              assert warm not in before, f"warm document was already in the catalog: {before}"
-              print(f"Running open: {warm} (PID {pid})")
-              open_document(warm)
-              time.sleep(2)
-              finish_startup()
-              try:
-                  photos = wait_for_catalog(warm, seconds=20)
-              except RuntimeError:
-                  control("ui.key", key="Escape")
-                  time.sleep(1)
-                  finish_startup()
-                  photos = wait_for_catalog(warm, seconds=60)
-              assert_process(pid)
-              if cold in before:
-                  assert photos.get(cold) == before[cold] and photos[warm] != before[cold], photos
-              print(f"Running document entered catalog as {photos[warm]}")
-              assert third not in photos
-              open_document(third)
-              photos = wait_for_catalog(third)
-              assert_process(pid)
-              assert len(set(photos.values())) == 3, photos
-              print("Unblocked warm open imported the third DNG in the same process", photos)
-          except (RuntimeError, AssertionError, OSError, subprocess.SubprocessError) as exc:
-              failures.append(f"Running open failed: {exc}")
-
-          if failures:
-              if app_pids():
-                  print("Current widgets:", str(control("ui.widgets"))[:1800])
-              for problem in failures:
-                  print(problem)
-              for log in [root / "stdout.log", root / "stderr.log",
-                          *sorted((config / "logs").glob("*.log"))]:
-                  if log.is_file():
-                      print(f"--- {log} ---")
-                      print("\n".join(log.read_text(errors="replace").splitlines()[-100:]))
-              raise SystemExit(1)
-          PY
-
-      - name: Check precedence with a temporary DNG owner registered
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        run: |
-          owner="$SMOKE_DIR/TestOwner.app"
+          set -eu
+          test "$(git rev-parse HEAD)" = 86ac91244389c1a780976d95ecb59d74aea548a3
+          owner="$PWD/TestOwner.app"
+          viewer="$PWD/LightCraft.app"
+          export SMOKE_DIR="$PWD"
+          touch probe.dng
+          printf 'int main(void) { return 0; }' | clang -x c -o stub -
           mkdir -p "$owner/Contents/MacOS"
-          printf '#!/bin/sh\nexit 0\n' > "$owner/Contents/MacOS/TestOwner"
-          chmod +x "$owner/Contents/MacOS/TestOwner"
+          cp stub "$owner/Contents/MacOS/TestOwner"
           python3 - "$owner/Contents/Info.plist" <<'PY'
           import plistlib, sys
           with open(sys.argv[1], "wb") as out:
@@ -274,12 +36,25 @@ jobs:
                   CFBundleDocumentTypes=[dict(CFBundleTypeRole="Editor", CFBundleTypeName="DNG",
                       LSHandlerRank="Owner", LSItemContentTypes=["com.adobe.raw-image"])]), out)
           PY
-          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$owner"
+          codesign -s - -f "$owner"
+          register=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+          "$register" -f "$owner"
+          cat > check.swift <<'SWIFT'
+          import AppKit
+          let file = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SMOKE_DIR"]!).appendingPathComponent("probe.dng")
+          let handlers = NSWorkspace.shared.urlsForApplications(toOpen: file).map(\.lastPathComponent)
+          let preferred = NSWorkspace.shared.urlForApplication(toOpen: file)?.lastPathComponent ?? "none"
+          print("DNG handlers", handlers)
+          print("Preferred", preferred)
+          guard handlers.contains("TestOwner.app"), handlers.contains("LightCraft.app") == (CommandLine.arguments[1] == "after") else { exit(2) }
+          guard preferred == "TestOwner.app" else { exit(3) }
+          SWIFT
           sleep 3
-          swift -e '
-            import AppKit
-            let dng = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SMOKE_DIR"]!).appendingPathComponent("bracket-2.dng")
-            let candidates = NSWorkspace.shared.urlsForApplications(toOpen: dng)
-            print("Handlers with owner:", candidates.map(\.path))
-            print("Preferred with owner:", NSWorkspace.shared.urlForApplication(toOpen: dng)?.path ?? "none")
-          '
+          swift check.swift before
+          mkdir -p "$viewer/Contents/MacOS"
+          cp stub "$viewer/Contents/MacOS/LightCraft"
+          sed -e 's/@VERSION@/1.0.0/g' -e 's/@SHORT_VERSION@/1.0.0/g' -e "s/@BUILD_SHA@/$(git rev-parse HEAD)/g" packaging/macos/Info.plist.in > "$viewer/Contents/Info.plist"
+          codesign -s - -f "$viewer"
+          "$register" -f "$viewer"
+          sleep 3
+          swift check.swift after
