@@ -13,7 +13,7 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 75
     env:
-      EXPECTED_COMMIT: 7bb83065b90697b7ba7b4e093265dd3108495cf5
+      EXPECTED_COMMIT: f461a820f8f1619e054ec414994823dd93c89974
       CARGO_TARGET_DIR: ${{ github.workspace }}/finder-target
       DIST: ${{ github.workspace }}/finder-dist
       SMOKE_DIR: ${{ github.workspace }}/finder-smoke
@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 7bb83065b90697b7ba7b4e093265dd3108495cf5
+          ref: f461a820f8f1619e054ec414994823dd93c89974
           persist-credentials: false
       - name: Check out the release font revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
