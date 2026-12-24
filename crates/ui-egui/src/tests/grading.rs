@@ -818,6 +818,31 @@ fn closing_grading_finishes_an_off_centre_hue_drag() {
 }
 
 #[test]
+fn an_offscreen_screenshot_leaves_the_hue_drag_active_until_release() {
+    let mut h = demo();
+    set_wheel(&mut h, "midtones", 90.0, 45.0);
+    let undo = h.app.session.undo.len();
+    let press = widget(&h, "wheelHue:midtones").unwrap().center();
+    let at = start_wheel_drag(&mut h, press);
+    let drag = h.app.session.interaction_serial().unwrap();
+    let (hue, sat) = wheel_value(&h, "midtones");
+
+    let main = h.view.ctx.clone();
+    h.app.headless_screenshot(&main, false);
+    assert_eq!(h.app.session.interaction_serial(), Some(drag));
+
+    let to = at + egui::vec2(20.0, 0.0);
+    pointer_event(&mut h, egui::Event::PointerMoved(to));
+    let (moved_hue, moved_sat) = wheel_value(&h, "midtones");
+    assert!(hue_turn(hue, moved_hue) < 0.0, "{hue} to {moved_hue}");
+    assert_eq!(moved_sat, sat);
+    button(&mut h, to, false);
+    h.step();
+    assert!(h.app.session.interaction_serial().is_none());
+    assert_eq!(h.app.session.undo.len(), undo + 1);
+}
+
+#[test]
 fn scrolling_the_panel_under_a_still_pointer_leaves_a_dragged_hue_alone() {
     // tall enough to show the wheel, short enough that the Edit panel has somewhere to scroll
     let mut h = demo_at_size(crate::state::RIGHT_WIDTH.default, 1500.0);
