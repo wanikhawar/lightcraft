@@ -624,6 +624,18 @@ fn write_group(files: &[(&Path, &[u8])], durable: bool) -> io::Result<()> {
             }
             staged.push((tmp, path, file));
         }
+        #[cfg(windows)]
+        if !durable {
+            for (tmp, _, file) in &mut staged {
+                let id = open_file_id(file);
+                let reader = open_regular(tmp, OpenOptions::new().read(true))?
+                    .filter(|reader| id.is_some() && open_file_id(reader) == id)
+                    .ok_or_else(|| io::Error::other(format!("{}: cannot verify the staging file before publication", tmp.display())))?;
+                // Close the writer so NTFS records the size before creating the final hard link.
+                // The independent reader keeps the file identity available for cleanup and rollback.
+                *file = reader;
+            }
+        }
         for (i, (tmp, path, _)) in staged.iter().enumerate() {
             if let Err(error) = publish_new(tmp, path) {
                 // Finish the whole rollback; keep the publish error (its kind drives Unique and
@@ -1503,6 +1515,19 @@ mod tests {
         write_new(&d.join("new.dng"), b"dng").unwrap();
         assert!(syncs_on_this_thread() > mid);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_group_lists_the_written_size_before_the_output_is_opened() {
+        let dir = temp("group-listing-size");
+        let path = dir.join("export.jpg");
+        let data = vec![0x5a; 128 * 1024];
+        write_new_group(&[(&path, &data)]).unwrap();
+
+        let entry = fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap()).find(|entry| entry.path() == path).unwrap();
+        assert_eq!(entry.metadata().unwrap().len(), data.len() as u64);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
