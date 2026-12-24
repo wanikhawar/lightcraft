@@ -10,7 +10,7 @@ permissions:
 jobs:
   finder-open:
     if: github.repository == 'wanikhawar/lightcraft'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 75
     env:
       EXPECTED_COMMIT: 86ac91244389c1a780976d95ecb59d74aea548a3
@@ -37,7 +37,7 @@ jobs:
       - uses: step-security/dtolnay-rust-toolchain@b359fd585504ce357228f3cd44e1f2b184083459 # v1.0.1
         with:
           toolchain: stable
-          targets: aarch64-apple-darwin
+          targets: x86_64-apple-darwin
       - name: Build and package the exact candidate
         id: prepare
         env:
@@ -49,11 +49,11 @@ jobs:
         run: |
           git log -1 --format='%H %s'
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
-          test "$(uname -m)" = arm64
+          test "$(uname -m)" = x86_64
           export LIGHTCRAFT_BUILD_SHA="$EXPECTED_COMMIT"
-          cargo +stable build --locked --release --target aarch64-apple-darwin \
+          cargo +stable build --locked --release --target x86_64-apple-darwin \
             -p lightcraft -p lightcraft-cli --features lightcraft/heif,lightcraft-cli/heif
-          MACOS_SIGN_IDENTITY=- bash packaging/macos/package.sh --arch aarch64 --skip-build
+          MACOS_SIGN_IDENTITY=- bash packaging/macos/package.sh --arch x86_64 --skip-build
           app="$CARGO_TARGET_DIR/macos-package/LightCraft.app"
           test "$(plutil -extract LightCraftBuildCommit raw -o - "$app/Contents/Info.plist")" = "$EXPECTED_COMMIT"
           "$app/Contents/MacOS/lightcraft-cli" synth-merge hdr -o "$SMOKE_DIR"
