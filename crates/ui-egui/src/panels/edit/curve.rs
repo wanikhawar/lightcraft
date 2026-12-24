@@ -142,6 +142,9 @@ fn start_drag_settle<V: Copy + Send + Sync + 'static>(app: &LightcraftApp, ui: &
 /// Drop a graph drag's history, for the rest of the drag, once its interaction has ended (another
 /// photo was picked) or the curve is no longer what the drag left. Run before the frame's own write.
 fn check_drag_settle<V: Copy + Send + Sync + 'static>(app: &LightcraftApp, ui: &egui::Ui, id: egui::Id) {
+    if ui.ctx().cumulative_pass_nr() < u64::MAX {
+        return;
+    }
     let interaction = app.session.interaction_serial();
     let current = active_develop(app);
     ui.data_mut(|d| {
