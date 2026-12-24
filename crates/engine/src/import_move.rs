@@ -215,9 +215,27 @@ pub(crate) fn compare_key(path: &Path) -> PathBuf {
     if cfg!(windows) { PathBuf::from(r.to_string_lossy().to_lowercase()) } else { r }
 }
 
+/// Whether `a` and `b` name one file, however either is spelled. A Windows folder can be case-sensitive
+/// and hold two files that [`compare_key`] can't tell apart, so there their file IDs are asked too.
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+    if compare_key(a) != compare_key(b) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let id = |path: &Path| crate::read_file::open_for_read(path).map(|file| lightcraft_catalog::safe_file::open_file_id(&file));
+        match (id(a), id(b)) {
+            (Ok(Some(a)), Ok(Some(b))) => return a == b,
+            (Err(e), _) | (_, Err(e)) if e.kind() == io::ErrorKind::NotFound => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Whether `path` already is `dir`/`name`, however either is spelled.
 pub(crate) fn is_at(path: &Path, dir: &Path, name: impl AsRef<Path>) -> bool {
-    compare_key(path) == compare_key(&dir.join(name))
+    same_file(path, &dir.join(name))
 }
 
 /// A Windows `\\?\C:\…` or `\\?\UNC\server\…` path in its plain form (`C:\…`, `\\server\…`); any
