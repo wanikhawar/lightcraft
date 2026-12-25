@@ -31,7 +31,19 @@ jobs:
                 .map(|(i, (exposure, (dx, dy)))| shoot(&scene, exposure, dx, dy, i as u64 + 1))
                 .collect();
             drop(scene);
-            let result = merge_hdr(frames, &HdrOptions { align: true, deghost: Deghost::High }, &no_progress).unwrap();
+            let memory = |label: &str| {
+                let status = std::fs::read_to_string("/proc/self/status").unwrap();
+                let stats = status.lines()
+                    .filter(|line| line.starts_with("VmRSS:") || line.starts_with("VmHWM:"))
+                    .collect::<Vec<_>>();
+                println!("{label}: {}", stats.join(", "));
+            };
+            memory("Before HDR");
+            let result = merge_hdr(frames, &HdrOptions { align: true, deghost: Deghost::High }, &|_, stage| {
+                memory(stage);
+                true
+            }).unwrap();
+            memory("After HDR");
             assert_eq!(result.ghost.data.len(), 2048 * 2048);
             let warped = result.alignments.iter().filter(|a| a.model != "identity").count();
             println!("2048 × 2048, five exposures, {} Rayon threads, {warped} aligned warps", rayon::current_num_threads());
@@ -41,3 +53,4 @@ jobs:
         cargo test --locked -p lightcraft-merge --test it --no-run --message-format=json > /tmp/lightcraft-hdr-build.json
         test_bin=$(jq -r 'select(.target.name == "it" and .executable != null) | .executable' /tmp/lightcraft-hdr-build.json)
         RAYON_NUM_THREADS=4 /usr/bin/time -v "$test_bin" --exact hdr::measure_five_deghosted_hdr_frames --nocapture
+        RAYON_NUM_THREADS=4 MALLOC_MMAP_THRESHOLD_=131072 /usr/bin/time -v "$test_bin" --exact hdr::measure_five_deghosted_hdr_frames --nocapture
