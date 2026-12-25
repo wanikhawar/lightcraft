@@ -1,0 +1,19 @@
+name: Scratch macOS cameras
+on:
+  push:
+    branches: [ci/1635-macos-1225]
+permissions:
+  contents: read
+jobs:
+  clippy:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo clippy --locked -p lightcraft-cameras --all-targets -- -D warnings
+  test:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked -p lightcraft-cameras
