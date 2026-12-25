@@ -1,0 +1,43 @@
+name: PR 6296 HDR memory measurement
+
+on:
+  push:
+    branches: ["scratch/pr-6296-hdr-rss-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      tools: ""
+      command: |
+        set -euo pipefail
+        printf 'Measured source commit: %s\n' "7af97768719848a6c68b7a41254645dae6a83753"
+        sed -i -e 's/^const W: usize = 640;/const W: usize = 2048;/' \
+          -e 's/^const H: usize = 420;/const H: usize = 2048;/' crates/merge/tests/it/hdr.rs
+        cat >> crates/merge/tests/it/hdr.rs <<'RUST'
+
+        #[test]
+        fn measure_five_deghosted_hdr_frames() {
+            let scene = truth();
+            let stops = [0.5, 0.7, 1.0, 1.4, 2.0];
+            let offsets = [(-10.0, 7.0), (7.0, -9.0), (0.0, 0.0), (-7.0, -10.0), (10.0, 8.0)];
+            let frames = stops
+                .into_iter()
+                .zip(offsets)
+                .enumerate()
+                .map(|(i, (exposure, (dx, dy)))| shoot(&scene, exposure, dx, dy, i as u64 + 1))
+                .collect();
+            drop(scene);
+            let result = merge_hdr(frames, &HdrOptions { align: true, deghost: Deghost::High }, &no_progress).unwrap();
+            assert_eq!(result.ghost.data.len(), 2048 * 2048);
+            let warped = result.alignments.iter().filter(|a| a.model != "identity").count();
+            println!("2048 × 2048, five exposures, {} Rayon threads, {warped} aligned warps", rayon::current_num_threads());
+            assert_eq!(warped, 4);
+        }
+        RUST
+        cargo test --locked -p lightcraft-merge --test it --no-run --message-format=json > /tmp/lightcraft-hdr-build.json
+        test_bin=$(jq -r 'select(.target.name == "it" and .executable != null) | .executable' /tmp/lightcraft-hdr-build.json)
+        RAYON_NUM_THREADS=4 /usr/bin/time -v "$test_bin" --exact hdr::measure_five_deghosted_hdr_frames --nocapture
