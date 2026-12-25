@@ -110,9 +110,12 @@ fn scan_guard(app: &LightcraftApp, progress: &ScanProgress, browse: bool) -> lig
 }
 
 /// An import and a Synchronize Folder never run at once: each readies its files against the
-/// library as it was when it started, so both could add the same file.
+/// library as it was when it started, so both could add the same file. (A run of a library that was
+/// closed adds nothing to this one.)
 pub(crate) fn busy_synchronizing(app: &LightcraftApp) -> Result<(), String> {
-    if app.sync_run.is_some() { Err(crate::i18n::tr("A folder is being synchronized").to_string()) } else { Ok(()) }
+    let library = app.session.library_generation();
+    let busy = app.sync_run.as_ref().is_some_and(|run| run.is_of(library));
+    if busy { Err(crate::i18n::tr("A folder is being synchronized").to_string()) } else { Ok(()) }
 }
 
 /// Settings → Import → "Show the import review when a camera or card is connected", called with
@@ -353,6 +356,7 @@ pub fn poll_scan(app: &mut LightcraftApp, ctx: &egui::Context) {
         if let Some(b) = app.session.browse.clone() {
             let listed: Vec<String> = out.candidates.iter().map(|c| c.path.clone()).collect();
             app.session.note_browsed(&b.path, &listed);
+            crate::recheck::browsed(app, &listed);
             if !incomplete {
                 app.session.forget_gone_from(&b.path, b.subfolders, &listed);
             }
@@ -361,8 +365,12 @@ pub fn poll_scan(app: &mut LightcraftApp, ctx: &egui::Context) {
             app.toast(ctx, note);
         }
         // what the library doesn't know yet joins the Local view
-        let queue: Vec<String> =
-            out.candidates.iter().filter(|c| c.duplicate != Some("path".into()) && !c.local && c.error.is_none()).map(|c| c.path.clone()).collect();
+        let queue: Vec<String> = out
+            .candidates
+            .iter()
+            .filter(|c| c.duplicate != Some("path".into()) && !c.local && c.error.is_none() && c.restore_refused.is_none())
+            .map(|c| c.path.clone())
+            .collect();
         if !queue.is_empty() {
             let undo0 = app.session.undo.len();
             let total = queue.len();
@@ -389,7 +397,7 @@ pub fn poll_scan(app: &mut LightcraftApp, ctx: &egui::Context) {
         .candidates
         .iter()
         .map(|c| {
-            c.duplicate.is_some()
+            (c.duplicate.is_some() || c.restore_refused.is_some())
                 && c.existing.is_some_and(|id| app.session.catalog.photo(lightcraft_catalog::PhotoId(id)).is_some_and(|p| p.deleted))
         })
         .collect();
