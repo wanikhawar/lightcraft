@@ -297,7 +297,10 @@ pub fn start_batch(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> 
     }
     let n = sets.len();
     app.merge.batch = sets.into();
-    next_in_batch(app)?;
+    if let Err(e) = next_in_batch(app) {
+        app.merge.batch.clear();
+        return Err(e);
+    }
     Ok(json!({"started": true, "sets": n}))
 }
 
@@ -941,7 +944,9 @@ mod tests {
         preview.rx = Some(rx);
         app.merge.preview_task = Some(preview);
 
+        assert!(crate::panels::settings::can_switch_library(&app).is_ok(), "a preview alone permits switching");
         start_final(&mut app, &opts).unwrap();
+        assert!(crate::panels::settings::can_switch_library(&app).is_err(), "a waiting final merge blocks switching");
         assert!(preview_cancel.load(Ordering::Relaxed));
         assert!(!app.session.activity.list().is_empty(), "the waiting merge is already cancellable");
         let (read, read_started) = channel();
@@ -965,6 +970,33 @@ mod tests {
         assert!(app.merge.retiring.is_none() && app.merge.preview_task.is_none());
         assert!(app.merge.preview_pixels.is_none(), "the cancelled preview's result was discarded");
         read_started.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn a_batch_that_cannot_start_discards_its_remaining_sets() {
+        use lightcraft_catalog::{Op, Photo, Source};
+
+        let mut session = lightcraft_engine::Session::new();
+        let ids: Vec<_> = ["a1.jpg", "a2.jpg", "b1.jpg", "b2.jpg"]
+            .into_iter()
+            .map(|name| {
+                let id = session.catalog.alloc_photo_id();
+                let photo = Photo::new(id, Source::Demo { scene: 0 }, name, "JPEG", 600, 400, "2026-01-14T05:58:48");
+                session.commit("fixture", Op::AddPhoto { photo: Box::new(photo) }).unwrap();
+                id
+            })
+            .collect();
+        for set in ids.chunks(2) {
+            let op = session.catalog.group_ops(set[0], set, true).unwrap();
+            session.commit("fixture", op).unwrap();
+        }
+        assert_eq!(session.catalog.bracket_sets(&ids).len(), 2);
+        let mut app = LightcraftApp::new(session, crate::Services { local_places: Some(vec![]), ..Default::default() });
+
+        let error = start_batch(&mut app, &json!({"ids": ids})).unwrap_err();
+        assert!(error.contains("Photo Merge needs photo files"), "{error}");
+        assert!(app.merge.final_task.is_none());
+        assert!(app.merge.batch.is_empty());
     }
 
     fn area() -> egui::Rect {
