@@ -121,7 +121,8 @@ impl LightcraftApp {
             // the wheel).
             let until = match source {
                 ZoomSource::Touch(_) => f64::INFINITY,
-                ZoomSource::Pinch | ZoomSource::Wheel => now + 0.75,
+                ZoomSource::Pinch => now + 0.75,
+                ZoomSource::Wheel => now + 0.25,
             };
             self.detail_zoom_gesture = Some(DetailZoomGesture { photo, before, source, until });
         }
