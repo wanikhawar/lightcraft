@@ -1,0 +1,129 @@
+name: PR 5188 HDR library tests
+
+on:
+  push:
+    branches: [scratch/pr-5188-hdr-harness]
+
+permissions:
+  contents: read
+
+jobs:
+  hdr-libraries:
+    if: github.repository == 'wanikhawar/lightcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    defaults:
+      run:
+        shell: bash
+    env:
+      CANDIDATE_SHA: "6fabda0035e0143f47188048dc2bb2233cb35898"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Require a full candidate SHA
+        run: |
+          if [[ ! "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Replace <CANDIDATE_SHA> with the full commit SHA on the fork."
+            exit 1
+          fi
+
+      - name: Check out the candidate from the fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: wanikhawar/lightcraft
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Verify the tested source
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          echo "Testing candidate $CANDIDATE_SHA"
+          printf 'Tested candidate: %s\n\n' "$CANDIDATE_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install Rust and Linux dependencies
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version --verbose
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            clang lld nasm pkg-config libxkbcommon-dev libwayland-dev libx11-dev \
+            libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev \
+            libfreetype-dev libgl1-mesa-dev libdbus-1-dev mesa-vulkan-drivers vulkan-tools
+          shopt -s nullglob
+          lavapipe_icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test "${#lavapipe_icds[@]}" -eq 1
+          export VK_DRIVER_FILES="${lavapipe_icds[0]}"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/lc5188-runtime"
+          printf "VK_DRIVER_FILES=%s\nXDG_RUNTIME_DIR=%s\n" "$VK_DRIVER_FILES" "$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          install -d -m 700 "$XDG_RUNTIME_DIR"
+          test -r "$VK_DRIVER_FILES"
+          vulkaninfo --summary
+
+      - name: Run HDR presenter library tests with the candidate lockfile
+        run: |
+          log="$RUNNER_TEMP/hdr-presenter-tests.log"
+          cargo test --locked -p lightcraft-hdr-display --lib -- --test-threads=1 --show-output \
+            2>&1 | tee "$log"
+          grep -Fx 'test tests::the_egui_shaders_translate_to_gles ... ok' "$log"
+
+      - name: Make vendor dev-dependencies available in this checkout
+        run: |
+          cp Cargo.lock "$RUNNER_TEMP/candidate-Cargo.lock"
+          python3 -c '
+          from pathlib import Path
+
+          manifest = Path("Cargo.toml")
+          original = manifest.read_text()
+          excluded = "exclude = [\"vendor/egui-wgpu\"]\n"
+          members = "members = [\"crates/*\", \"apps/*\", \"xtask\"]"
+          temporary = "members = [\"crates/*\", \"apps/*\", \"xtask\", \"vendor/egui-wgpu\"]"
+          if original.count(excluded) != 1 or original.count(members) != 1:
+              raise SystemExit("Candidate workspace layout differs from the harness assumptions")
+          manifest.write_text(original.replace(excluded, "").replace(members, temporary))
+          '
+          git diff -- Cargo.toml
+          # Allow Cargo to populate any new lock entries from the temporary membership.
+          # Keep the original workspace patches and the candidate versions already in the lockfile.
+          cargo metadata --format-version 1 --filter-platform x86_64-unknown-linux-gnu \
+            --features egui-wgpu/wayland-hdr > "$RUNNER_TEMP/candidate-metadata.json"
+          python3 -c '
+          import json
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          def identities(path):
+              with Path(path).open("rb") as lockfile:
+                  return {(p["name"], p["version"], p.get("source", "")) for p in tomllib.load(lockfile)["package"]}
+
+          metadata = json.loads(Path(sys.argv[2]).read_text())
+          vendor_manifest = Path("vendor/egui-wgpu/Cargo.toml").resolve()
+          if not any(Path(p["manifest_path"]) == vendor_manifest and p["id"] in metadata["workspace_members"]
+                     for p in metadata["packages"]):
+              raise SystemExit("Vendor crate is not a workspace member")
+
+          missing = identities(sys.argv[1]) - identities("Cargo.lock")
+          if missing:
+              raise SystemExit(f"Temporary workspace changed locked package identities: {sorted(missing)}")
+          ' "$RUNNER_TEMP/candidate-Cargo.lock" "$RUNNER_TEMP/candidate-metadata.json"
+          git diff -- Cargo.lock
+
+      - name: Run vendored renderer library tests with Linux Wayland HDR
+        run: |
+          log="$RUNNER_TEMP/egui-wgpu-tests.log"
+          cargo test --locked -p egui-wgpu --no-default-features --features wayland-hdr,wgpu/vulkan \
+            --lib -- --test-threads=1 --show-output 2>&1 | tee "$log"
+          grep -Ex 'test result: ok\. [1-9][0-9]* passed; 0 failed; .*' "$log"
+          grep -Fx 'test capture::tests::screenshot_bands_reassemble_in_pixel_order ... ok' "$log"
+          grep -Fx 'test capture::tests::translucent_and_additive_ui_survive_capture_and_resize ... ok' "$log"
+          grep -Fx 'test winit::tests::a_lost_device_drops_pending_screenshots_and_delivers_completed_readbacks ... ok' "$log"
+          grep -Fx 'test winit::hdr::tests::absolute_linear_encoding_requires_a_matching_vulkan_driver ... ok' "$log"
+          grep -F 'HDR readback adapter:' "$log"
+          if grep -E 'No GPU (adapter )?available' "$log"; then
+            echo "::error::A vendor test returned early because a GPU adapter was unavailable."
+            exit 1
+          fi
+          echo 'Presenter, renderer capture, winit and Linux Wayland HDR tests ran.' >> "$GITHUB_STEP_SUMMARY"
