@@ -1,0 +1,22 @@
+name: Slider wheel audit trace
+on:
+  push:
+    branches: [scratch/pr7016-slider-audit-trace]
+permissions:
+  contents: read
+  actions: write
+jobs:
+  trace:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      command: cargo test --locked -p lightcraft-ui-egui --lib slider_wheel_audit -- --nocapture --test-threads=1
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      dev-strip: true
+      dev-debug: "0"
+      cache-workspace-crates: true
+      tools: ""
+      timeout-minutes: 80
+      packages: >-
+        pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
+        libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+        libgl1-mesa-dev libdbus-1-dev
