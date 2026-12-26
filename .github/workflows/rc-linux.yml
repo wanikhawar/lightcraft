@@ -1,9 +1,19 @@
 name: Sensor decoder integration
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      check:
+        description: Verification to run
+        type: choice
+        options:
+          - cli
+          - decoder-tests
+        default: cli
 permissions:
   contents: read
 jobs:
   cli:
+    if: inputs.check != 'decoder-tests'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,3 +36,21 @@ jobs:
         with:
           name: patched-cli
           path: target/debug/lightcraft-cli
+  decoder-tests:
+    if: inputs.check == 'decoder-tests'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the patched decoder at LightCraft's locked revision
+        run: |
+          root="$RUNNER_TEMP/craft-libs"
+          git init "$root"
+          git -C "$root" fetch --depth 1 https://github.com/storytold/craft-libs.git ef61dfcc77558e2c2caea9664c19b35c31a54456
+          git -C "$root" checkout --detach FETCH_HEAD
+          git -C "$root" apply "$GITHUB_WORKSPACE/decoder.patch"
+          cd "$root"
+          cargo test --locked -p craft-raw --lib --no-default-features --features cr2,cr3 burst
+          cargo test --locked -p craft-raw --lib --no-default-features --features cr2,cr3 adaptive_v200_craw_reconstructs_sensor_samples
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_INCREMENTAL: 0
