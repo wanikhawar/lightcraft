@@ -1,0 +1,25 @@
+name: Exposure wheel reproduction
+
+on:
+  push:
+    branches: [scratch/exposure-wheel-reproduction]
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  reproduction:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      command: cargo test --locked -p lightcraft-ui-egui --lib exposure_wheel_edits_or_scrolls_the_edit_panel -- --nocapture
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      dev-strip: true
+      dev-debug: "0"
+      cache-workspace-crates: true
+      tools: ""
+      timeout-minutes: 80
+      packages: >-
+        pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
+        libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+        libgl1-mesa-dev libdbus-1-dev
