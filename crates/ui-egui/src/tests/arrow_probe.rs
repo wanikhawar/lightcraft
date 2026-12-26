@@ -46,13 +46,17 @@ fn focused(h: &Headless) -> String {
     h.app.widget_hits.iter().find(|(_, hit)| hit.id == rec.stop.id).map_or_else(|| "unnamed".into(), |(n, _)| n.clone())
 }
 
+fn on(h: &Headless, name: &str) -> bool {
+    focus::focused_rec(&h.view.ctx).is_some_and(|rec| rec.stop.id == hit(h, name))
+}
+
 fn request(h: &mut Headless, name: &str) {
     let id = hit(h, name);
     assert!(focus::request(&h.view.ctx, FocusTarget::Id(id)), "{name} takes focus");
     for _ in 0..3 {
         h.step();
     }
-    assert_eq!(focused(h), name);
+    assert!(on(h, name), "{name}");
 }
 
 fn probe(name: &str) {
@@ -61,7 +65,7 @@ fn probe(name: &str) {
         if past_slider {
             request(&mut h, "slider:light.exposure");
             for _ in 0..300 {
-                if focused(&h) == name {
+                if on(&h, name) {
                     break;
                 }
                 key(&mut h, "Tab");
@@ -69,7 +73,7 @@ fn probe(name: &str) {
         } else {
             request(&mut h, name);
         }
-        assert_eq!(focused(&h), name, "reached");
+        assert!(on(&h, name), "reached {name}, on {}", focused(&h));
         let taken_for_slider = crate::widgets::slider_has_focus(&h.view.ctx);
         let photo = h.app.session.active();
         key(&mut h, "ArrowRight");
