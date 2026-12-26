@@ -101,23 +101,45 @@ pub(crate) fn component_label(c: &lightcraft_develop::MaskComponent) -> String {
     })
 }
 
-fn kind_label(s: &MaskShape) -> (&'static str, Icon) {
-    match s {
-        MaskShape::Brush { .. } => ("Brush", Icon::Brush),
-        MaskShape::Linear { .. } => ("Linear Gradient", Icon::Linear),
-        MaskShape::Radial { .. } => ("Radial Gradient", Icon::Radial),
-        MaskShape::ColorRange { .. } => ("Color Range", Icon::Picker),
-        MaskShape::LuminanceRange { .. } => ("Luminance Range", Icon::Sliders),
-        MaskShape::DepthRange { .. } => ("Depth Range", Icon::Sliders),
-        MaskShape::Subject => ("Subject", Icon::Subject),
-        MaskShape::Sky => ("Sky", Icon::Sky),
-        MaskShape::Background => ("Background", Icon::Subject),
-        MaskShape::Object { .. } => ("Object", Icon::Subject),
-        MaskShape::Prompt { text, .. } if text == "sky" => ("Sky", Icon::Sky),
-        MaskShape::Prompt { .. } => ("Describe", Icon::Subject),
-        MaskShape::People { .. } => ("People", Icon::Subject),
-        MaskShape::Landscape { .. } => ("Landscape", Icon::Sky),
+/// The icon of a mask kind, by its `mask.add` kind id: the one table the Create New Mask tiles and
+/// the mask list share.
+fn kind_icon(kind: &str) -> Icon {
+    match kind {
+        "brush" => Icon::Brush,
+        "linear" => Icon::Linear,
+        "radial" => Icon::Radial,
+        "colorRange" => Icon::Picker,
+        "luminanceRange" => Icon::Luminance,
+        "depthRange" => Icon::Depth,
+        "subject" => Icon::Subject,
+        "sky" => Icon::Sky,
+        "background" => Icon::Background,
+        "object" => Icon::Object,
+        "prompt" => Icon::Describe,
+        "people" => Icon::People,
+        "landscape" => Icon::Landscape,
+        _ => Icon::Mask,
     }
+}
+
+fn kind_label(s: &MaskShape) -> (&'static str, Icon) {
+    let (kind, label) = match s {
+        MaskShape::Brush { .. } => ("brush", "Brush"),
+        MaskShape::Linear { .. } => ("linear", "Linear Gradient"),
+        MaskShape::Radial { .. } => ("radial", "Radial Gradient"),
+        MaskShape::ColorRange { .. } => ("colorRange", "Color Range"),
+        MaskShape::LuminanceRange { .. } => ("luminanceRange", "Luminance Range"),
+        MaskShape::DepthRange { .. } => ("depthRange", "Depth Range"),
+        MaskShape::Subject => ("subject", "Subject"),
+        MaskShape::Sky => ("sky", "Sky"),
+        MaskShape::Background => ("background", "Background"),
+        MaskShape::Object { .. } => ("object", "Object"),
+        MaskShape::Prompt { text, .. } if text == "sky" => ("sky", "Sky"),
+        MaskShape::Prompt { .. } => ("prompt", "Describe"),
+        MaskShape::People { .. } => ("people", "People"),
+        MaskShape::Landscape { .. } => ("landscape", "Landscape"),
+    };
+    (label, kind_icon(kind))
 }
 
 const TILE: f32 = 52.0;
@@ -233,26 +255,23 @@ fn creation_area(app: &mut LightcraftApp, ui: &mut egui::Ui, panel: Rect, tiles:
 /// The grid of mask types: a choice makes that mask and closes the grid.
 fn create_tiles(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
-    let tiles: [(&str, &str, Icon); 10] = [
-        ("object", "Object", Icon::Subject),
-        ("prompt", "Describe", Icon::Subject),
-        ("subject", "Subject", Icon::Subject),
-        ("sky", "Sky", Icon::Sky),
-        ("background", "Background", Icon::Subject),
-        ("brush", "Brush", Icon::Brush),
-        ("linear", "Linear", Icon::Linear),
-        ("radial", "Radial", Icon::Radial),
-        ("luminanceRange", "Luminance", Icon::Sliders),
-        ("colorRange", "Color", Icon::Picker),
+    let tiles: [(&str, &str); 10] = [
+        ("object", "Object"),
+        ("prompt", "Describe"),
+        ("subject", "Subject"),
+        ("sky", "Sky"),
+        ("background", "Background"),
+        ("brush", "Brush"),
+        ("linear", "Linear"),
+        ("radial", "Radial"),
+        ("luminanceRange", "Luminance"),
+        ("colorRange", "Color"),
     ];
     let tiles = if lightcraft_engine::segment::Segmenter::AVAILABLE { &tiles[..] } else { &tiles[2..] };
     // four 52 pt tiles a row when they and their labels fit, else fewer (wider for a long label)
     let widest = |size: f32| {
         let font = t.font(size);
-        tiles
-            .iter()
-            .map(|(_, l, _)| ui.painter().layout_no_wrap(crate::i18n::tr(l).to_string(), font.clone(), t.text_dim).size().x)
-            .fold(0.0, f32::max)
+        tiles.iter().map(|(_, l)| ui.painter().layout_no_wrap(crate::i18n::tr(l).to_string(), font.clone(), t.text_dim).size().x).fold(0.0, f32::max)
     };
     let (cols, tile, size) = tile_layout(ui.available_width(), widest);
     // Centre the whole grid so the shorter final row stays aligned with the columns above.
@@ -261,10 +280,10 @@ fn create_tiles(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let area = ui.available_rect_before_wrap().shrink2(vec2(inset, 0.0));
     let mut grid = ui.new_child(egui::UiBuilder::new().max_rect(area));
     let tiles = egui::Grid::new("mask-tiles").spacing(vec2(TILE_GAP, TILE_GAP)).show(&mut grid, |ui| {
-        for (i, (kind, label, icon)) in tiles.iter().enumerate() {
+        for (i, (kind, label)) in tiles.iter().enumerate() {
             let (_, r) = ui.allocate_space(vec2(tile, 52.0));
             let resp = Hit::new(&format!("maskNew:{kind}"), crate::i18n::tr(label)).fill(Fill::new(t.inset, t.hover, 4.0)).show_at(ui, r);
-            paint(ui.painter(), Rect::from_center_size(r.center() - vec2(0.0, 7.0), vec2(20.0, 20.0)), *icon, t.text_label);
+            paint(ui.painter(), Rect::from_center_size(r.center() - vec2(0.0, 7.0), vec2(20.0, 20.0)), kind_icon(kind), t.text_label);
             // (cut short only in a panel too narrow for the label: the full name on hover)
             let label = crate::i18n::tr(label);
             let g = one_line(ui.painter(), label, t.font(size), t.text_dim, tile - 2.0 * TILE_PAD);
