@@ -128,8 +128,8 @@ fn real(ui: &Ui) -> bool {
     !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx())
 }
 
-fn wheel_scroll_key(scope: egui::Id) -> egui::Id {
-    scope.with("lc-slider-wheel-scroll")
+fn wheel_scroll_key(ui: &Ui) -> Option<egui::Id> {
+    ui.stack().iter().find(|scope| scope.kind() == Some(egui::UiKind::ScrollArea)).map(|scope| scope.scope_id.with("lc-slider-wheel-scroll"))
 }
 
 fn has_wheel_motion(input: &egui::InputState) -> bool {
@@ -146,7 +146,7 @@ pub(crate) fn consume_slider_wheel_scroll(ui: &Ui) {
     if !real(ui) {
         return;
     }
-    let key = wheel_scroll_key(ui.scope_id());
+    let Some(key) = wheel_scroll_key(ui) else { return };
     let frame = ui.ctx().cumulative_frame_nr();
     let Some(last) = ui.data(|data| data.get_temp::<u64>(key)) else { return };
     if last == frame || (last.checked_add(1) == Some(frame) && ui.input(|input| input.is_scrolling() && !has_wheel_motion(input))) {
@@ -283,10 +283,10 @@ pub(crate) fn field_on(ui: &mut Ui, row: &Row<'_>, spoken: Option<&str>, kelvin:
         && ui.is_enabled()
         && ui.input(has_wheel_motion)
         && craft::ui::runtime::wheel::claim_token(ui.ctx(), track).is_some()
-        && let Some(scroll) = ui.stack().iter().find(|scope| scope.kind() == Some(egui::UiKind::ScrollArea))
+        && let Some(key) = wheel_scroll_key(ui)
     {
         let frame = ui.ctx().cumulative_frame_nr();
-        ui.data_mut(|data| data.insert_temp(wheel_scroll_key(scroll.scope_id), frame));
+        ui.data_mut(|data| data.insert_temp(key, frame));
     }
     if real(ui)
         && let Some(value_id) = value_id
