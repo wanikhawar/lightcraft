@@ -1,0 +1,28 @@
+name: Sensor decoder integration
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  cli:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: storytold/craft-common-actions/actions/install-linux-deps@main
+        with:
+          deb-arch: amd64
+          nfpm-version: "2.47.0"
+      - run: cargo fetch --locked
+      - name: Apply decoder under test to the locked shared dependency
+        run: |
+          root=$(find ~/.cargo/git/checkouts -type d -path '*/craft-libs-*/ef61dfc' -print -quit)
+          test -n "$root"
+          git -C "$root" apply "$GITHUB_WORKSPACE/decoder.patch"
+          cargo build --locked --profile dev -p lightcraft-cli
+          strip target/debug/lightcraft-cli
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patched-cli
+          path: target/debug/lightcraft-cli
