@@ -1,0 +1,35 @@
+name: Scratch GPU tests (lavapipe)
+on:
+  push:
+    branches: ["ci/gpu-brush-**"]
+permissions:
+  contents: read
+jobs:
+  gpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: brush, args: "--test it -- brush painting masks" }
+          - { name: equivalence, args: "--test it -- equivalence --skip gpu_matches_cpu" }
+          - { name: all-cases, args: "--test it -- gpu_matches_cpu" }
+          - { name: lib, args: "--lib" }
+          - { name: others, args: "--test display --test fallback --test mask_geometry --test memory --test shared_device --test shutdown_first --test shutdown --test window_pending" }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -yq pkg-config mesa-vulkan-drivers libfontconfig1-dev libdbus-1-dev
+      - run: rustup update stable && rustc --version
+      - env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo test -p lightcraft-gpu --lib --tests --no-run
+      - env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          LIGHTCRAFT_GPU_ALLOW_SOFTWARE: "1"
+          LIGHTCRAFT_SKIP_LOG: ${{ runner.temp }}/skips.jsonl
+        run: |
+          rc=0; cargo test -p lightcraft-gpu ${{ matrix.args }} || rc=$?
+          echo "== skips"; cat "$LIGHTCRAFT_SKIP_LOG" 2>/dev/null || true
+          exit $rc
