@@ -340,7 +340,7 @@ fn cap_preview_spike(tone: &CameraTone) -> Option<CameraTone> {
     let cap = f64::midpoint(run, flank);
     let slope = -(pin_y + ELASTICITY_BLACK) * (cap * (u[a] - u[b])).exp_m1() / (pin_x - knots[a][0]);
     let level = |x| pin_y + slope * (x - pin_x);
-    let residual = |[x, y]| y - level(x);
+    let residual = |[x, y]: [f64; 2]| y - level(x);
     let last_fitted = (lo..a).rev().find(|&i| residual(knots[i]) >= 0.0)?;
     let [x0, _] = knots[last_fitted];
     let [x1, _] = knots[last_fitted + 1];
