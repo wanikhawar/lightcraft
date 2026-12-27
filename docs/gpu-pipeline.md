@@ -356,8 +356,8 @@ walks the drive.
   in their memory budgets.
   While a mask is being edited, the GPU cache also keeps what each brush without Auto Mask has
   painted (all its strokes, and all but the last), so a growing stroke is the only one
-  rasterized again. Each output size keeps at most two such planes a brush component and
-  256 MB in all, counted in the stage bytes.
+  rasterized again. Each output size keeps at most two such planes a brush component, 256 MB
+  over all sizes of a view, counted in the stage bytes.
 - From V30, Dehaze reads the same whole-frame haze map as the CPU. The finish shader samples its
   guided-filter coefficients at the pixel's position in the full frame, including in zoom windows and export bands.
 - One command encoder per render. The only mid-render readback is the airlight samples for earlier

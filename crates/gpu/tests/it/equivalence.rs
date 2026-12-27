@@ -1382,7 +1382,7 @@ fn brushes_past_one_dispatch_stay_on_the_gpu() {
             assert_eq!(warm.image, fresh.image, "{name}, step {k}");
             assert!(lightcraft_gpu::strokes_painted(&cache) > before, "{name}, step {k}: painted on the CPU");
             if let Some(last) = strokes_of(&mut s).last_mut() {
-                let end = Point::new(0.5, 0.95);
+                let end = Point::new(0.5, 0.95 - 0.2 * k as f64);
                 last.points.push(end);
                 if !last.pressure.is_empty() {
                     last.pressure.push(0.7);

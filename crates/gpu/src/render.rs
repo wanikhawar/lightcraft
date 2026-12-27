@@ -83,7 +83,7 @@ struct Painted {
     plane: Arc<Buf>,
 }
 
-/// Most device bytes one output keeps in painted planes.
+/// Most device bytes a view keeps in painted planes, over all its output sizes.
 const PAINTED_BYTES: usize = 256 << 20;
 
 /// Spatial planes of one linear image (`key` = its `lin_key`), each tagged with its radius.
@@ -110,6 +110,11 @@ impl GpuStages {
         v.push(e);
         while v.len() > CAPACITY {
             v.remove(0);
+        }
+        // the painted planes' cap is for all sizes together: the least recently rendered go first
+        while v.iter().map(|e| painted_bytes(&e.masks.painted)).sum::<u64>() > PAINTED_BYTES as u64 {
+            let Some(e) = v.iter_mut().find(|e| !e.masks.painted.is_empty()) else { break };
+            e.masks.painted.remove(0);
         }
     }
 
@@ -2256,14 +2261,14 @@ const MAX_BRUSH_DABS: usize = 64 * MAX_DABS;
 const MAX_BRUSH_WORK: f64 = (1u64 << 35) as f64;
 
 /// The pixel tests stroke `d` costs the mask kernel: its dabs × the pixels of the frame inside its
-/// bounding box, and the box test of every pixel in each dispatch it takes part in (a split stroke
-/// repeats it in every part).
+/// bounding box (whole pixels, rounded outwards), and the box test of every pixel in each dispatch
+/// it takes part in (a split stroke repeats it in every part).
 fn stroke_work(d: &BrushDabs, w: usize, h: usize) -> f64 {
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     for q in &d.dabs {
         (x0, y0, x1, y1) = (x0.min(q.x - d.r), y0.min(q.y - d.r), x1.max(q.x + d.r), y1.max(q.y + d.r));
     }
-    let side = |lo: f64, hi: f64, n: usize| (hi.min(n as f64) - lo.max(0.0)).max(0.0);
+    let side = |lo: f64, hi: f64, n: usize| (hi.ceil().min(n as f64) - lo.floor().max(0.0)).max(0.0);
     let parts = d.dabs.len().div_ceil(MAX_DABS).max(1);
     d.dabs.len() as f64 * side(x0, x1, w) * side(y0, y1, h) + parts as f64 * (w * h) as f64
 }
