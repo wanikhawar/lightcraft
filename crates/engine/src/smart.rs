@@ -4,7 +4,8 @@
 //! 0..1 by a stored factor, sRGB-encoded and saved as a JPEG after a one-line header. The header
 //! also keeps the decoder's file-local camera tone curve (Sony ARW camera look), which is applied
 //! at render time and is not baked into the pixels, and the file's other decoder facts (its colour
-//! model, gain table map and semantic mattes) ride in a tail after the JPEG, so offline edits
+//! model, gain table map, semantic mattes and, for a camera with measured looks, how the pixels
+//! relate to the camera's own colour) ride in a tail after the JPEG, so offline edits
 //! interpret the stored pixels the same way the online source did.
 
 use std::path::{Path, PathBuf};
@@ -393,10 +394,25 @@ const FACTS_ENCODE_VERSION: u64 = 3;
 /// reads as 0, which makes every proxy from before this version stale. Version 2 is the first to
 /// record the field at all (a version 1 proxy is stored at JPEG quality 92, which this build
 /// raises to [`JPEG_QUALITY`]); version 3 is the first to store the decoder facts in the tail;
-/// version 4 adds Apple ProRAW's profile curve for Lightroom's tone chain (process V17). A stale
-/// proxy whose original is offline is kept as it is (see [`is_stale`]).
+/// version 4 adds Apple ProRAW's profile curve for Lightroom's tone chain (process V17); version 5
+/// adds the source colour facts needed for measured camera looks, which only a camera with measured looks has
+/// (see [`ENCODE_VERSION_MEASURED`]). A stale proxy whose original is offline is kept as it is (see [`is_stale`]).
 /// Crate-visible so the look-marker test pins the marker format to it instead of to a literal.
-pub(crate) const ENCODE_VERSION: u64 = 4;
+pub(crate) const ENCODE_VERSION: u64 = 5;
+
+/// The first [`ENCODE_VERSION`] whose proxy of a photo shot on a camera with measured looks is up to date: version 5 is
+/// the first to store the colour facts those looks render from. A photo of another camera gets nothing new from
+/// version 5, so its version 4 proxy stays current and is not rebuilt for it.
+const ENCODE_VERSION_MEASURED: u64 = 5;
+
+/// The first [`ENCODE_VERSION`] whose proxy is up to date for every other photo (the last bump that changed the
+/// pixels or facts every photo has).
+pub(crate) const ENCODE_VERSION_PLAIN: u64 = 4;
+
+/// The oldest encoding version that is up to date for a photo, by whether its camera has measured looks.
+const fn required_encode_version(measured: bool) -> u64 {
+    if measured { ENCODE_VERSION_MEASURED } else { ENCODE_VERSION_PLAIN }
+}
 
 /// The version of how a raw's preview-size source is decoded from its sensor data, apart from the camera-look fit
 /// (`camera_preview::LOOK_VERSION`). A smart preview keeps that source, so a raw's proxy written by an older one is
@@ -410,7 +426,8 @@ pub(crate) const ENCODE_VERSION: u64 = 4;
 /// sensors under about 4600 px on the long side, X-Trans under about 5760 px) demosaic the white-balanced mosaic with
 /// the clip mask (#1328).
 /// 2: downsized lossless Sony ILCE-7M4, ILCE-7RM5 and ILCE-7CM2 ARWs carry their baked-in white balance in the colour model (#4078).
-pub const SOURCE_VERSION: u32 = 2;
+/// 3: RX1RM3 raw sources carry the baseline exposure and separate baked-in and remaining YCbCr white-balance gains.
+pub const SOURCE_VERSION: u32 = 3;
 
 /// The header field that records [`SOURCE_VERSION`].
 const SOURCE_FIELD: &str = "source_version";
@@ -433,6 +450,9 @@ struct SmartFacts {
     lens_attenuation: Option<lightcraft_develop::EmbeddedVignette>,
     camera_color: Option<lightcraft_pipeline::CameraColor>,
     local_tone: Option<lightcraft_pipeline::local_tone::LocalTone>,
+    /// How the pixels relate to the camera's own colour, for a camera with measured looks.
+    #[serde(default, deserialize_with = "lenient_fact")]
+    camera_rgb: Option<lightcraft_pipeline::looks::CameraRgb>,
     /// `SourceInfo::default_tone`. Smart previews are built without the photo's imported camera profile,
     /// but can still carry the default-tone offset of a DNG whose embedded edits prevented a preview fit.
     #[serde(default)]
@@ -547,6 +567,9 @@ fn stored_facts(head: &serde_json::Value, bytes: &[u8]) -> Option<(SmartFacts, M
 
 /// Encode a source image and its decoder facts (the camera tone curve and the [`SourceInfo`] the
 /// render interprets settings against, if given) as a smart preview.
+///
+/// The pixels are the plain decode's whatever the photo's profile is: a source decoded for a measured look has its
+/// starting colour completed first, so the preview serves every profile and every copy of the photo.
 pub fn encode(img: &Rgb32f, info: Option<&SourceInfo>) -> Result<Vec<u8>, String> {
     encode_with_lens_key(img, info, crate::lens_profiles::cache_key())
 }
@@ -558,6 +581,12 @@ pub(crate) fn encode_with_lens_key(img: &Rgb32f, info: Option<&SourceInfo>, lens
     if info.and_then(|i| i.mattes.as_deref()).is_some_and(|mattes| mattes.iter().take(MAX_STORED_MATTES + 1).count() > MAX_STORED_MATTES) {
         return Err(format!("smart preview can store at most {MAX_STORED_MATTES} semantic mattes"));
     }
+    let camera = info.and_then(|i| i.camera_rgb.as_deref());
+    let mut plain = None;
+    if let Some(c) = camera.filter(|c| c.deferred) {
+        c.apply_starting_colour(plain.insert(img.clone()));
+    }
+    let img = plain.as_ref().unwrap_or(img);
     // scale so all but the brightest 0.05 % fit into 0..1
     let mut lum: Vec<f32> = img.data.iter().map(|c| c[0].max(c[1]).max(c[2])).filter(|v| v.is_finite()).collect();
     let scale = if lum.is_empty() {
@@ -620,6 +649,7 @@ pub(crate) fn encode_with_lens_key(img: &Rgb32f, info: Option<&SourceInfo>, lens
             lens_attenuation,
             camera_color: i.camera_color.as_deref().cloned(),
             local_tone: i.local_tone.as_deref().cloned(),
+            camera_rgb: camera.map(|c| lightcraft_pipeline::looks::CameraRgb { deferred: false, ..c.clone() }),
             default_tone: i.default_tone,
             proraw: i.proraw.as_deref().cloned(),
             mattes: matte_list,
@@ -701,6 +731,8 @@ fn decode_proxy(bytes: &[u8], compatibility: Compatibility) -> Result<(Rgb32f, O
         lens: f.lens,
         camera_color: f.camera_color.map(Arc::new),
         camera_tone: tone,
+        // (missing from a preview made before version 5: a measured look can't render from it, `camera_looks::missing`)
+        camera_rgb: f.camera_rgb.filter(|c| !c.deferred && c.is_usable()).map(Arc::new),
         camera_tone_rgb: f.camera_tone_rgb,
         default_tone: f.default_tone,
         mattes: (!mattes.is_empty()).then(|| Arc::new(mattes)),
@@ -748,45 +780,78 @@ pub fn check_writable(dir: &Path) -> Result<(), String> {
 /// The owned proxy files in both layouts. Do not follow symlinked directories or
 /// traverse unrelated folders inside a user-selected smart preview directory.
 fn files(dir: &Path) -> Vec<PathBuf> {
-    scan(dir).0
+    scan(dir).previews
 }
 
 /// Suffix of a preview renamed aside by [`migrate`] while it proves that the destination is a second
-/// copy. Neither [`files`] nor any clean-up counts or removes such a file; [`migrate`] renames it back.
+/// copy. Normal preview listings and clean-up skip it; [`migrate`] handles recovery.
 const ASIDE: &str = ".aside";
 
-/// [`files`], and the previews left renamed aside (by a crash inside [`migrate`]).
-fn scan(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return (Vec::new(), Vec::new()) };
-    let (mut found, mut aside) = (Vec::new(), Vec::new());
+#[derive(Default)]
+struct Scan {
+    previews: Vec<PathBuf>,
+    aside: Vec<PathBuf>,
+    failed: Vec<String>,
+}
+
+impl Scan {
+    fn record<T>(&mut self, path: &Path, result: std::io::Result<T>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(err) => {
+                self.failed.push(format!("{}: {err}", path.display()));
+                None
+            }
+        }
+    }
+
+    fn read_dir(&mut self, path: &Path) -> Option<std::fs::ReadDir> {
+        let entries = std::fs::read_dir(path);
+        if matches!(&entries, Err(err) if err.kind() == std::io::ErrorKind::NotFound) {
+            return None;
+        }
+        self.record(path, entries)
+    }
+}
+
+/// [`files`], previews left aside by an interrupted migration, and any errors encountered.
+fn scan(dir: &Path) -> Scan {
+    let mut scan = Scan::default();
+    let Some(entries) = scan.read_dir(dir) else { return scan };
     // only the name a flat preview is looked up by (32 lowercase hex digits), plus ASIDE
     let legacy_aside = |name: &str| name.strip_suffix(ASIDE).and_then(|n| n.strip_suffix(".lcsp")).is_some_and(preview_stem);
-    for e in entries.flatten() {
-        let Ok(kind) = e.file_type() else { continue };
-        if kind.is_file() && e.path().extension().is_some_and(|ext| ext == "lcsp") {
-            found.push(e.path()); // legacy layout
+    for entry in entries {
+        let Some(e) = scan.record(dir, entry) else { continue };
+        let path = e.path();
+        let Some(kind) = scan.record(&path, e.file_type()) else { continue };
+        if kind.is_file() && path.extension().is_some_and(|ext| ext == "lcsp") {
+            scan.previews.push(path); // legacy layout
         } else if kind.is_file() && e.file_name().to_str().is_some_and(legacy_aside) {
-            aside.push(e.path());
+            scan.aside.push(path);
         } else if kind.is_dir() {
             let shard_name = e.file_name();
             let Some(shard) = shard_name.to_str() else { continue };
             if shard.len() != 2 || !shard.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
                 continue;
             }
-            let Ok(children) = std::fs::read_dir(e.path()) else { continue };
-            for child in children.flatten() {
+            let Some(children) = scan.read_dir(&path) else { continue };
+            for entry in children {
+                let Some(child) = scan.record(&path, entry) else { continue };
                 let name = child.file_name();
                 let Some(name) = name.to_str() else { continue };
                 // a preview set aside has the name of a preview here, plus ASIDE
                 let (name, set_aside) = name.strip_suffix(ASIDE).map_or((name, false), |n| (n, true));
                 let Some(stem) = name.strip_suffix(".lcsp") else { continue };
-                if preview_stem(stem) && stem.starts_with(shard) && child.file_type().is_ok_and(|kind| kind.is_file()) {
-                    if set_aside { &mut aside } else { &mut found }.push(child.path());
+                if preview_stem(stem) && stem.starts_with(shard) {
+                    let child_path = child.path();
+                    if scan.record(&child_path, child.file_type()).is_some_and(|kind| kind.is_file()) {
+                        if set_aside { &mut scan.aside } else { &mut scan.previews }.push(child_path);
+                    }
                 }
             }
         }
     }
-    (found, aside)
+    scan
 }
 
 /// Whether `stem` is the name of a smart preview without its extension: 32 lowercase hex digits.
@@ -794,12 +859,20 @@ fn preview_stem(stem: &str) -> bool {
     stem.len() == 32 && stem.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-/// Whether the regular file at `path` starts as a smart preview does (ours, even if cut short).
-fn starts_as_preview(path: &Path) -> std::io::Result<bool> {
+/// Whether the file starts with our preview header, even if its contents are cut short.
+fn starts_as_preview(file: impl std::io::Read) -> std::io::Result<bool> {
     use std::io::Read;
     let mut head = Vec::with_capacity(MAGIC.len());
-    crate::read_file::open_regular(path)?.take(MAGIC.len() as u64).read_to_end(&mut head)?;
+    file.take(MAGIC.len() as u64).read_to_end(&mut head)?;
     Ok(head == MAGIC)
+}
+
+/// The number of preview files that may need handling during migration, including owned aside files.
+#[cfg(any(test, not(target_arch = "wasm32")))]
+pub(crate) fn migration_count(dir: &Path) -> usize {
+    let Scan { previews, aside, .. } = scan(dir);
+    let owned = aside.iter().filter(|path| crate::read_file::open_regular(path).and_then(starts_as_preview).is_ok_and(|yes| yes));
+    previews.len().saturating_add(owned.count())
 }
 
 /// The number of smart previews in `dir` and their total size in bytes.
@@ -837,15 +910,15 @@ impl Existing {
 /// `from` under a name no identity test recognises (a share under another host name, a second
 /// mount), and then the file found at the destination is the preview itself (issue #6896).
 pub fn migrate(from: &Path, to: &Path, what: Existing) -> (usize, Vec<String>) {
-    let (mut done, mut failed) = (0, Vec::new());
-    let (mut previews, aside) = scan(from);
-    // previews a crash left renamed aside go back under their name, if it is still free
+    let mut done = 0;
+    let Scan { mut previews, aside, mut failed } = scan(from);
+    // Settle previews left aside before handling files at their original names.
     for a in aside {
         let Some(name) = a.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(ASIDE)).map(|n| a.with_file_name(n)) else {
             continue;
         };
         // a file that isn't a smart preview is left alone, whatever its name
-        let back = match starts_as_preview(&a) {
+        let back = match crate::read_file::open_regular(&a).and_then(starts_as_preview) {
             Ok(false) => continue,
             Ok(true) => recover(&a, &name),
             Err(err) => Err(err),
@@ -853,8 +926,10 @@ pub fn migrate(from: &Path, to: &Path, what: Existing) -> (usize, Vec<String>) {
         match back {
             Ok(()) if !previews.contains(&name) => previews.push(name),
             Ok(()) => {}
-            // the preview stays aside, and the next change of folder tries again
-            Err(err) => failed.push(format!("{}: {err}", a.display())),
+            Err(err) => {
+                previews.retain(|path| path != &name);
+                failed.push(format!("{}: {err}", a.display()));
+            }
         }
     }
     if what == Existing::Leave {
@@ -911,7 +986,7 @@ fn destination(dst: &Path) -> std::io::Result<Option<bool>> {
     if !occupied(std::fs::symlink_metadata(dst))? {
         return Ok(None);
     }
-    is_complete(dst).map(Some)
+    is_complete(&mut crate::read_file::open_regular(dst)?).map(Some)
 }
 
 /// Put the preview set aside at `aside` back under `name`, never over a file that has that name
@@ -930,60 +1005,55 @@ fn restore(aside: &Path, name: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Recovery of the preview a crash left set aside at `aside`: afterwards `name` holds it, or the
-/// error says why not and it stays aside. A free name gets it back ([`restore`]). A name already
-/// taken is never replaced by a complete preview: when it is the preview itself (a crash between
-/// the hard link and the removal in [`restore`]) or a complete preview (the same content, published
-/// again meanwhile), the aside name is a spare and goes. A name that holds no complete preview
-/// (the empty file a crash leaves in the fallback of [`restore`] on a volume without hard links, or
-/// a damaged preview) is replaced by the aside preview only when that one is complete. A name that
-/// can't be read is never replaced: the error is reported and both files stay. The name is checked
-/// last, right before the rename, so a preview another session publishes while the aside one is
-/// checked is kept (no lock spans processes: only the moment between that check and the rename is
-/// left).
+/// Restore a preview left aside to a vacant name, or replace an owned damaged preview with a
+/// complete aside copy. If the name holds a complete preview or is already a hard link to the
+/// aside, clear the spare name. Other occupants, including an empty file from the no-hard-link
+/// fallback, keep both files in place and yield an error. Check the occupant last to narrow the
+/// window in which another process can change the name before the rename.
 fn recover(aside: &Path, name: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, Seek};
     match restore(aside, name) {
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
         done => return done,
     }
-    let in_the_way = || {
-        let msg = format!("{} is taken by a file that is not a complete preview, and the one set aside is not complete either", name.display());
-        std::io::Error::new(std::io::ErrorKind::AlreadyExists, msg)
-    };
-    // a link, folder or anything else that is not a regular file of its own is never touched
-    if !std::fs::symlink_metadata(name)?.is_file() {
-        return Err(in_the_way());
-    }
     let spare = || match std::fs::remove_file(aside) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     };
-    if lightcraft_catalog::safe_file::same_file_identity(aside, name) == Some(true) {
-        return spare();
-    }
     let aside_complete = is_valid(aside);
     #[cfg(test)]
     if let Some(hook) = tests::BEFORE_NAME_CHECK.with(std::cell::Cell::get) {
         hook(name);
     }
-    if is_complete(name)? {
+    let collision = || Error::new(ErrorKind::AlreadyExists, format!("{} is occupied by an unrelated entry", name.display()));
+    if !std::fs::symlink_metadata(name)?.is_file() {
+        return Err(collision());
+    }
+    if lightcraft_catalog::safe_file::same_file_identity(aside, name) == Some(true) {
+        return spare();
+    }
+    let mut occupant = crate::read_file::open_regular(name)?;
+    if !starts_as_preview(&mut occupant)? {
+        return Err(collision());
+    }
+    occupant.rewind()?;
+    if is_complete(&mut occupant)? {
         return spare();
     }
     if !aside_complete {
-        return Err(in_the_way());
+        let msg = format!("{} and the preview set aside are both damaged", name.display());
+        return Err(Error::new(ErrorKind::AlreadyExists, msg));
     }
+    drop(occupant);
     std::fs::rename(aside, name)
 }
 
 /// Remove `src` unless a file at one of `others` is `src` itself under another name → whether it
-/// was removed. Proved without any identity test, which can't recognise every second name of a
-/// folder: `src` is renamed aside inside its own folder, and a path whose file then can't be opened
-/// was `src`, which is put back and kept. Only a missing file proves that: any other open error puts
-/// `src` back and is reported. Putting back never replaces a newer file of that name ([`restore`]). A path with no file needs no proof, so a plain delete costs no
-/// extra step. A path that can't be checked, a rename that fails, or an earlier preview set aside under
-/// the same name keeps `src` and is reported. So does a file not named as a smart preview, which needs
-/// the proof: recovery would never find it renamed aside after a crash ([`scan`]). A put-back that
-/// fails is reported with the error before it and names where the preview is.
+/// was removed. Rename `src` aside, then open each previously present path. If one is now missing
+/// or opens the file set aside, restore `src`. Other open errors also restore it and are reported.
+/// A path with no file needs no proof, so a plain delete costs no extra step. An occupied aside
+/// path, a failed rename, or a source name that recovery cannot recognize is reported and keeps
+/// `src`. If [`restore`] fails, the error names the path where the preview stays.
 fn remove_if_second_copy(src: &Path, others: &[&Path]) -> std::io::Result<bool> {
     let mut present = Vec::new();
     for o in others {
@@ -1007,11 +1077,15 @@ fn remove_if_second_copy(src: &Path, others: &[&Path]) -> std::io::Result<bool> 
         return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, msg));
     }
     std::fs::rename(src, &aside)?;
-    // an open asks the server, where a cached file status could still show the old name; it never
-    // waits on a FIFO, and anything but a regular file is an error, not taken for a missing file
+    // A network client may still open the renamed file via a cached destination lookup.
+    // Check the returned handle as well as whether the name still opens.
     let mut unreadable = None;
     for o in &present {
         match crate::read_file::open_regular(o) {
+            Ok(file) if lightcraft_catalog::safe_file::names_handle(&aside, &file) => {
+                drop(file);
+                return put_back(&aside, src, unreadable).map(|()| false);
+            }
             Ok(_) => {}
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
                 // a name before this one that couldn't be opened is still said
@@ -1063,12 +1137,10 @@ pub fn is_valid(path: &Path) -> bool {
     complete_header(path).is_some()
 }
 
-/// [`is_valid`] that tells a preview that isn't complete (`Ok(false)`) from a file that can't be
-/// opened or read (the error): an unreadable file may be a complete preview.
-fn is_complete(path: &Path) -> std::io::Result<bool> {
-    let mut file = crate::read_file::open_regular(path)?;
+/// Check an open preview from the start of the file, distinguishing damage from a read error.
+fn is_complete(file: &mut std::fs::File) -> std::io::Result<bool> {
     let len = file.metadata()?.len();
-    match framed_header(&mut file, len) {
+    match framed_header(file, len) {
         Ok(header) => Ok(header.is_some()),
         // shorter than its header says: cut short, not unreadable
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
@@ -1131,32 +1203,34 @@ fn complete_header(path: &Path) -> Option<serde_json::Value> {
 
 /// Whether the complete proxy at `path` is out of date for a photo and must be rebuilt: written by
 /// an older encoding of its own pixels ([`ENCODE_VERSION`], i.e. a lower JPEG quality) — this
-/// reaches every proxy — or, when the photo takes the per-file camera look (`look`,
+/// reaches every proxy, except that the latest bump only reaches a photo whose camera has measured looks
+/// (`measured`, [`crate::camera_looks::for_photo`]; see [`ENCODE_VERSION_MEASURED`]) — or, when the photo takes the per-file camera look (`look`,
 /// [`lightcraft_catalog::Photo::fitted_look`]), by an older camera-look fit than this build's (so
 /// its stored curve, and the colour baked into its pixels, are out of date; the fit only reaches
 /// those raws, so a JPEG's or DNG's proxy is never stale for it), or a different loaded lens
 /// database used to align that fit. A proxy from a newer build is
 /// left alone (rebuilding it here would only undo that build's work), as is one that can't be
 /// read: those are [`is_valid`]'s business.
-pub fn is_stale_for(path: &Path, look: bool) -> bool {
-    complete_header(path).is_some_and(|head| header_is_stale(&head, look, crate::lens_profiles::cache_key()))
+pub fn is_stale_for(path: &Path, look: bool, measured: bool) -> bool {
+    complete_header(path).is_some_and(|head| header_is_stale(&head, look, measured, crate::lens_profiles::cache_key()))
 }
 
 /// Compare only identities from the same fit/encoding generation. Newer proxies remain usable,
 /// including offline: staleness is a rebuild hint, never a decoding requirement.
-fn header_is_stale(head: &serde_json::Value, look: bool, lens_key: u64) -> bool {
+fn header_is_stale(head: &serde_json::Value, look: bool, measured: bool, lens_key: u64) -> bool {
     let enc = header_encode_version(head);
     let fit = header_look_version(head);
     let current_fit = u64::from(crate::camera_preview::LOOK_VERSION);
-    enc < ENCODE_VERSION
+    enc < required_encode_version(measured)
         || (look
             && (fit < current_fit
-                || (fit == current_fit && enc == ENCODE_VERSION && head.get(LENS_FIELD).and_then(serde_json::Value::as_u64) != Some(lens_key))))
+                || (fit == current_fit && enc <= ENCODE_VERSION && head.get(LENS_FIELD).and_then(serde_json::Value::as_u64) != Some(lens_key))))
 }
 
-/// [`is_stale_for`] for a photo that takes the per-file camera look: both conditions apply.
+/// [`is_stale_for`] for a photo that takes the per-file camera look and whose camera has measured looks: every
+/// condition applies.
 pub fn is_stale(path: &Path) -> bool {
-    is_stale_for(path, true)
+    is_stale_for(path, true, true)
 }
 
 /// The `(LOOK_VERSION, SOURCE_VERSION)` the complete proxy at `path` was written by (a missing or malformed one: 0), or
@@ -1315,6 +1389,7 @@ fn load_proxy(path: &Path, compatibility: Compatibility) -> Result<crate::media:
         lens: None,
         from_proxy: true,
         reduced: false,
+        profiles: 0,
     })
 }
 
