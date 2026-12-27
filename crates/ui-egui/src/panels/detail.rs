@@ -1459,10 +1459,20 @@ fn loupe_request_job(
     job
 }
 
-/// The after image, its zoomed windows and the scopes must agree on what the eyes hide.
+/// Apply temporary develop previews to the after image, its zoomed windows and the scopes.
 pub(super) fn view_edits(app: &LightcraftApp, job: lightcraft_engine::media::RenderJob) -> lightcraft_engine::media::RenderJob {
     let id = job.photo;
     let job = job.with_hidden_grading(app.ui.grading_hidden_for(id));
+    let preview_blending = !app.ui.fullscreen
+        && app.ui.right == RightPanel::Edit
+        && app.ui.alt_held
+        && Some(id) == app.session.active()
+        && app
+            .ui
+            .dragging_interaction
+            .as_ref()
+            .is_some_and(|drag| drag.control == "grading.blending" && super::edit::captured_slider_is_live(app, drag));
+    let job = if preview_blending { job.with_saturated_grading() } else { job };
     if Some(id) == app.session.active() && app.mask_effects_hidden() { job.without_masks() } else { job }
 }
 
