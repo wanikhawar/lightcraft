@@ -2605,63 +2605,58 @@ mod smart_provenance_tests {
 
     #[test]
     fn smart_folder_move_drains_readings_and_refuses_late_publication() {
-        check_smart_folder_retirement("smart-folder-publication", false);
-    }
+        for (tag, alias) in [("smart-folder-publication", false), ("smart-alias-publication", true)] {
+            let root = crate::tests::TestDir::new(tag);
+            let mut session = crate::Session::new();
+            session.open_library(root.join("library"), false).unwrap();
+            let dir = session.media.smart_dir.clone().unwrap();
+            std::fs::create_dir(&dir).unwrap();
+            let photo = kelvin_raw(&root).unwrap();
+            let path = crate::smart::sharded_file_path(&dir, &photo);
+            let destination = if alias { dir.join("..").join(dir.file_name().unwrap()) } else { root.join("moved") };
+            let new_path = crate::smart::sharded_file_path(&destination, &photo);
+            let id = photo.id;
+            let previous = photo.as_shot_wb;
+            let read = Some((5100.0, 3.0));
+            let bytes = crate::smart::encode(
+                &lightcraft_raster::Rgb32f::new(32, 24),
+                Some(&lightcraft_pipeline::SourceInfo { raw: true, ..Default::default() }),
+            )
+            .unwrap();
+            let old = super::FolderEpoch::capture(&session);
+            let target = super::SmartWhiteTarget::new(&session.media, &photo).unwrap();
+            session.commit("Add", Op::AddPhoto { photo: Box::new(photo) }).unwrap();
+            {
+                let _locks = old.lock();
+                super::write_smart_preview(&dir, &path, &bytes, crate::lens_profiles::cache_key(), read, &[target], &old).unwrap();
+            }
 
-    #[test]
-    fn smart_folder_alias_drains_readings_and_refuses_late_publication() {
-        check_smart_folder_retirement("smart-alias-publication", true);
-    }
+            let params = if alias { serde_json::json!({"path": destination}) } else { serde_json::json!({"path": destination, "existing": "move"}) };
+            let busy = old.whites.try_publication().unwrap();
+            let error = super::smart_location(&mut session, &params).unwrap_err().to_string();
+            assert!(error.contains("Try again"), "{error}");
+            assert_eq!(destination.exists(), alias);
+            assert_eq!(session.catalog.photo(id).unwrap().as_shot_wb, previous);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            drop(busy);
 
-    fn check_smart_folder_retirement(tag: &str, alias: bool) {
-        let root = crate::tests::TestDir::new(tag);
-        let mut session = crate::Session::new();
-        session.open_library(root.join("library"), false).unwrap();
-        let dir = session.media.smart_dir.clone().unwrap();
-        std::fs::create_dir(&dir).unwrap();
-        let photo = kelvin_raw(&root).unwrap();
-        let path = crate::smart::sharded_file_path(&dir, &photo);
-        let destination = if alias { dir.join("..").join(dir.file_name().unwrap()) } else { root.join("moved") };
-        let new_path = crate::smart::sharded_file_path(&destination, &photo);
-        let id = photo.id;
-        let previous = photo.as_shot_wb;
-        let read = Some((5100.0, 3.0));
-        let bytes =
-            crate::smart::encode(&lightcraft_raster::Rgb32f::new(32, 24), Some(&lightcraft_pipeline::SourceInfo { raw: true, ..Default::default() }))
-                .unwrap();
-        let old = super::FolderEpoch::capture(&session);
-        let target = super::SmartWhiteTarget::new(&session.media, &photo).unwrap();
-        session.commit("Add", Op::AddPhoto { photo: Box::new(photo) }).unwrap();
-        {
-            let _locks = old.lock();
-            super::write_smart_preview(&dir, &path, &bytes, crate::lens_profiles::cache_key(), read, &[target], &old).unwrap();
+            let result = session.execute("library.smartPreviewsLocation", &params).unwrap();
+            assert_eq!(result["path"], destination.to_string_lossy().as_ref());
+            assert_eq!(result["handled"], if alias { 0 } else { 1 });
+            assert_eq!(session.catalog.photo(id).unwrap().as_shot_wb, read);
+            assert_eq!(std::fs::read(&new_path).unwrap(), bytes);
+            assert_eq!(path.exists(), alias);
+            // A worker still running for the old folder writes nothing there.
+            let late = rendered_photo(&root, 2, "late.jpg");
+            let late_path = crate::smart::sharded_file_path(&dir, &late);
+            let pixels = crate::media::DecodedSource::new(Arc::new(lightcraft_raster::Rgb32f::new(32, 24)), None);
+            let queued = job(&dir, &late, SourceRef::Loaded(Box::new(pixels)), Ages::of(&late));
+            let result = smart_run(&dir, true, None, vec![queued], None, &old);
+            assert!(result.err().is_some_and(|e| e.contains("folder changed")));
+            assert!(!late_path.exists());
+            assert!(super::FolderEpoch::capture(&session).check().is_ok());
+            assert!(session.smart_whites.try_publication().is_ok());
         }
-
-        let params = if alias { serde_json::json!({"path": destination}) } else { serde_json::json!({"path": destination, "existing": "move"}) };
-        let busy = old.whites.try_publication().unwrap();
-        let error = super::smart_location(&mut session, &params).unwrap_err().to_string();
-        assert!(error.contains("Try again"), "{error}");
-        assert_eq!(destination.exists(), alias);
-        assert_eq!(session.catalog.photo(id).unwrap().as_shot_wb, previous);
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        drop(busy);
-
-        let result = session.execute("library.smartPreviewsLocation", &params).unwrap();
-        assert_eq!(result["path"], destination.to_string_lossy().as_ref());
-        assert_eq!(result["handled"], if alias { 0 } else { 1 });
-        assert_eq!(session.catalog.photo(id).unwrap().as_shot_wb, read);
-        assert_eq!(std::fs::read(&new_path).unwrap(), bytes);
-        assert_eq!(path.exists(), alias);
-        // A worker still running for the old folder writes nothing there.
-        let late = rendered_photo(&root, 2, "late.jpg");
-        let late_path = crate::smart::sharded_file_path(&dir, &late);
-        let pixels = crate::media::DecodedSource::new(Arc::new(lightcraft_raster::Rgb32f::new(32, 24)), None);
-        let queued = job(&dir, &late, SourceRef::Loaded(Box::new(pixels)), Ages::of(&late));
-        let result = smart_run(&dir, true, None, vec![queued], None, &old);
-        assert!(result.err().is_some_and(|e| e.contains("folder changed")));
-        assert!(!late_path.exists());
-        assert!(super::FolderEpoch::capture(&session).check().is_ok());
-        assert!(session.smart_whites.try_publication().is_ok());
     }
 
     #[test]
