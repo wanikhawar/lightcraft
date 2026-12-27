@@ -64,6 +64,9 @@ jobs:
   linux:
     name: Linux x86_64
     needs: git-sources
+    permissions:
+      contents: read
+      actions: read
     # 22.04 like the release job, so the AppImage runs on distros with an older glibc.
     runs-on: ubuntu-22.04
     timeout-minutes: 90
@@ -156,4 +159,42 @@ jobs:
         with:
           name: rc-linux-x86_64
           path: dist/release/*
+          if-no-files-found: error
+      - name: Create binary deltas from the previous Linux RC
+        id: binary-deltas
+        if: github.repository == 'wanikhawar/lightcraft'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_SHA: ${{ steps.v.outputs.sha }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          scratch=$(mktemp -d "$RUNNER_TEMP/lc-rc-base.XXXXXX")
+          deltas="$RUNNER_TEMP/lc-rc-deltas"
+          mkdir -p "$deltas"
+          command -v zstd >/dev/null || sudo apt-get install -y zstd
+          gh run download 52082111947 --repo "$GITHUB_REPOSITORY" --name rc-linux-x86_64 --dir "$scratch/previous"
+          bases=("$scratch"/previous/*-linux-x86_64.deb)
+          packages=(dist/release/*-linux-x86_64.deb)
+          [[ ${#bases[@]} == 1 && ${#packages[@]} == 1 ]]
+          dpkg-deb -x "${bases[0]}" "$scratch/base"
+          dpkg-deb -x "${packages[0]}" "$scratch/new"
+          binaries=(lightcraft lightcraft-cli)
+          (cd "$scratch/base/usr/bin" && sha256sum "${binaries[@]}") > "$deltas/BASE-SHA256SUMS"
+          (cd "$scratch/new/usr/bin" && sha256sum "${binaries[@]}") > "$deltas/SHA256SUMS"
+          printf '%s\n' "$BUILD_SHA" > "$deltas/BUILD-COMMIT"
+          for binary in "${binaries[@]}"; do
+            zstd -q -5 -T2 --long=28 --patch-from="$scratch/base/usr/bin/$binary" \
+              "$scratch/new/usr/bin/$binary" -o "$deltas/$binary.zst"
+          done
+          (cd "$deltas" && sha256sum lightcraft.zst lightcraft-cli.zst) > "$deltas/PATCH-SHA256SUMS"
+      - name: Upload verified binary deltas
+        if: github.repository == 'wanikhawar/lightcraft' && steps.binary-deltas.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rc-linux-x86_64-bin-deltas
+          path: ${{ runner.temp }}/lc-rc-deltas/*
+          compression-level: 0
           if-no-files-found: error
