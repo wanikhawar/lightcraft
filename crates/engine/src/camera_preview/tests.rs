@@ -2683,7 +2683,9 @@ fn assert_spike_spread(inside: usize) {
 fn preview_tone_cap_softens_a_clustered_rise_without_changing_its_bright_shoulder() {
     let fitted_tone = |broad| {
         let mut scene_ev = -7.0f64;
-        let mut display_ev = 0.04f64.log2();
+        // Give the narrow fixture enough signal to exercise the JPEG budget with a gentle cap.
+        // The sustained rise needs a lower start to keep its last knot below white.
+        let mut display_ev = (if broad { 0.025f64 } else { 0.105 }).log2();
         let mut knots = [[0.0; 2]; 32];
         knots[0] = [scene_ev.exp2() as f32, (display_ev.exp2() - ELASTICITY_BLACK) as f32];
         for (i, knot) in knots[1..].iter_mut().enumerate() {

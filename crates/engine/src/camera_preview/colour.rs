@@ -335,9 +335,9 @@ fn cap_preview_spike(tone: &CameraTone) -> Option<CameraTone> {
         .max_by(|x, y| (x.3 - x.4).total_cmp(&(y.3 - y.4)))?;
 
     let [pin_x, pin_y] = knots[b];
-    // Remove half the excess elasticity. Express that secant in linear light, where CameraTone
+    // Remove a quarter of the excess elasticity. Express that secant in linear light, where CameraTone
     // interpolates, so the fitted and capped segments have an exact intersection.
-    let cap = f64::midpoint(run, flank);
+    let cap = run - (run - flank) / 4.0;
     let slope = -(pin_y + ELASTICITY_BLACK) * (cap * (u[a] - u[b])).exp_m1() / (pin_x - knots[a][0]);
     let level = |x| pin_y + slope * (x - pin_x);
     let residual = |[x, y]: [f64; 2]| y - level(x);
