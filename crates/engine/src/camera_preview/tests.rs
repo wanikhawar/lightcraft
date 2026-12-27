@@ -2678,13 +2678,12 @@ fn assert_spike_spread(inside: usize) {
     );
 }
 
-/// Clustered knots can hide a sharp change of contrast from the immediate-neighbour check (#3865).
-/// A steep slope sustained over a wider brightness range remains part of the fitted curve.
+/// The cap reduces a clustered rise and keeps the original brightness and slope on its bright side.
 #[test]
-fn fitted_tone_softens_clustered_slope_rises_and_keeps_broad_contrast() {
+fn preview_tone_cap_softens_a_clustered_rise_without_changing_its_bright_shoulder() {
     let fitted_tone = |broad| {
         let mut scene_ev = -7.0f64;
-        let mut display_ev = 0.004f64.log2();
+        let mut display_ev = 0.04f64.log2();
         let mut knots = [[0.0; 2]; 32];
         knots[0] = [scene_ev.exp2() as f32, (display_ev.exp2() - ELASTICITY_BLACK) as f32];
         for (i, knot) in knots[1..].iter_mut().enumerate() {
@@ -2693,9 +2692,9 @@ fn fitted_tone_softens_clustered_slope_rises_and_keeps_broad_contrast() {
                 if (9..22).contains(&i) { 2.4 } else { 0.8 }
             } else {
                 match i {
-                    3 | 4 | 21 | 22 => 1.45,
-                    5 | 23 => 2.4,
-                    6 | 24 => 1.8,
+                    11 | 12 => 1.45,
+                    13 => 2.4,
+                    14 => 1.8,
                     _ => 0.8,
                 }
             };
@@ -2703,127 +2702,79 @@ fn fitted_tone_softens_clustered_slope_rises_and_keeps_broad_contrast() {
             display_ev += slope * width;
             *knot = [scene_ev.exp2() as f32, (display_ev.exp2() - ELASTICITY_BLACK) as f32];
         }
-        let tone = CameraTone::new(knots).unwrap();
-        tone.with_chroma(tone.chroma().map(|_| 0.85)).unwrap()
+        CameraTone::new(knots).unwrap().with_chroma([0.85; 8]).unwrap()
     };
-    let elasticity = |tone: &CameraTone, lo: usize, hi: usize| {
-        let [x0, y0] = tone.knots()[lo].map(f64::from);
-        let [x1, y1] = tone.knots()[hi].map(f64::from);
-        ((y1 + ELASTICITY_BLACK) / (y0 + ELASTICITY_BLACK)).ln() / (x1 / x0).ln()
-    };
-    let narrow = fitted_tone(false);
-    assert!((0..31).all(|i| elasticity(&narrow, i, i + 1) < MAX_TONE_ELASTICITY));
+    let fitted = fitted_tone(false);
+    let look = CameraLook { matrix: Mat3::IDENTITY, tone: fitted, hue_sat: None };
+    let proposed = super::colour::repair_look_with(look.clone(), |_, _| true).tone;
+    let [start, pin] = [fitted.knots()[13][0], fitted.knots()[14][0]];
+    let contrast = |tone: &CameraTone| tone.apply(pin) - tone.apply(start);
+    assert!(contrast(&proposed) < contrast(&fitted));
+    assert_eq!(proposed.knots()[14..], fitted.knots()[14..]);
+    assert_eq!(proposed.knots()[..12], fitted.knots()[..12]);
+    assert!(proposed.knots().windows(2).all(|w| w[1][1] >= w[0][1]));
+    assert_eq!(proposed.chroma(), fitted.chroma());
+
     let mut sensor = Rgb32f::new(96, 24);
     let mut smooth_jpeg = sensor.clone();
     let mut fitted_jpeg = sensor.clone();
-    let windows = [(0, 11), (18, 29)];
-    let [first, last] = [narrow.knots()[0][0].ln(), narrow.knots()[31][0].ln()];
-    for (i, ((scene, smooth), fitted)) in sensor.data.iter_mut().zip(&mut smooth_jpeg.data).zip(&mut fitted_jpeg.data).enumerate() {
+    let [first, last] = [fitted.knots()[0][0].ln(), fitted.knots()[31][0].ln()];
+    for (i, ((scene, smooth), original)) in sensor.data.iter_mut().zip(&mut smooth_jpeg.data).zip(&mut fitted_jpeg.data).enumerate() {
         let x = (first + (last - first) * (i % 96) as f32 / 95.0).exp();
         *scene = [x; 3];
-        *fitted = [narrow.apply(x); 3];
-        let y = windows.iter().find_map(|&(lo, hi)| {
-            let [x0, y0] = narrow.knots()[lo].map(f64::from);
-            let [x1, _] = narrow.knots()[hi].map(f64::from);
-            let x = f64::from(x);
-            (x0..=x1).contains(&x).then(|| ((y0 + ELASTICITY_BLACK) * (x / x0).powf(elasticity(&narrow, lo, hi)) - ELASTICITY_BLACK) as f32)
-        });
-        *smooth = y.map_or(*fitted, |y| [y; 3]);
+        *original = [fitted.apply(x); 3];
+        *smooth = [f32::midpoint(fitted.apply(x), proposed.apply(x)); 3];
     }
-    let look = CameraLook { matrix: Mat3::IDENTITY, tone: narrow, hue_sat: None };
     let clipped = vec![false; sensor.data.len()];
     let repair = |jpeg| super::look_fit::repair_against_preview(look.clone(), &sensor, jpeg, &clipped, None);
-    assert_eq!(repair(&fitted_jpeg).tone, narrow, "a camera JPEG with the fitted contrast rejects the wider correction");
-    assert_eq!(rendered_and_tagged(narrow).0, narrow, "the optional repair requires camera evidence");
+    assert_eq!(repair(&fitted_jpeg).tone, fitted, "a cap outside the camera JPEG's brightness budget is rejected");
+    assert_eq!(rendered_and_tagged(fitted).0, fitted, "the optional repair requires camera evidence");
     let (rendered, tagged) = final_look_and_tags(repair(&smooth_jpeg));
-    // Both spikes have a five-segment shoulder on each side in the wider repair window.
-    for (lo, hi) in windows {
-        let window_slope = elasticity(&narrow, lo, hi);
-        for i in [lo + 2, lo + 5, lo + 8] {
-            let before = elasticity(&narrow, i, i + 1);
-            let after = elasticity(&rendered, i, i + 1);
-            let fraction = (after - before) / (window_slope - before);
-            assert!((0.2..0.45).contains(&fraction), "segment {i} moved {fraction} of the way toward the window slope");
-        }
-    }
-    assert!(rendered.knots().windows(2).all(|w| w[1][1] >= w[0][1]));
-    assert!(rendered.knots().iter().zip(narrow.knots()).all(|(a, b)| a[0] == b[0]));
-    assert_eq!(rendered.knots()[0], narrow.knots()[0]);
-    assert_eq!(rendered.knots()[11..=18], narrow.knots()[11..=18]);
-    assert_eq!(rendered.knots()[29..], narrow.knots()[29..]);
-    assert_eq!(rendered.chroma(), narrow.chroma());
-    // At the largest correction, the serialized curve must carry the repaired value.
-    let change = |x| (rendered.apply(x) - narrow.apply(x)).abs();
+    assert_eq!(rendered, proposed, "the final fit uses the cap when the JPEG supports it");
+    let change = |x| (rendered.apply(x) - fitted.apply(x)).abs();
     let &[x, y] = tagged.points.iter().max_by(|a, b| change(a[0]).total_cmp(&change(b[0]))).unwrap();
     assert!((y - rendered.apply(x)).abs() < 0.2 * change(x), "the DNG carries the rendered correction at {x}");
 
-    let broad = fitted_tone(true);
-    let broad = CameraLook { tone: broad, ..look };
+    let broad = CameraLook { tone: fitted_tone(true), ..look };
     let rendered = super::look_fit::repair_against_preview(broad.clone(), &sensor, &smooth_jpeg, &clipped, None).tone;
-    assert_eq!(rendered, broad.tone, "the sustained contrast stays where it was fitted");
+    assert_eq!(rendered, broad.tone, "sustained contrast stays where it was fitted");
 }
 
 #[test]
-fn wider_tone_repair_allows_small_losses_and_checks_material_changes_separately() {
-    use super::pairs::select_wider_repair;
+fn preview_caps_require_coverage_and_limit_frame_and_local_brightness_losses() {
+    use super::pairs::preview_supports_cap;
 
     let input = |i: usize| 0.01 * (i + 1) as f32;
     let code = |i: usize| (20 + 6 * i) as f64;
     let linear = |code: f64| (code / 255.0).powf(2.2);
-    let tone = |material, small| {
+    let tone = |changes: [f64; 4]| {
         CameraTone::new(std::array::from_fn(|i| {
-            let change = match i {
-                13 => material,
-                15 => small,
+            let offset = match i {
+                5 => changes[0],
+                13 => changes[1],
+                15 => changes[2],
+                20 => changes[3],
                 _ => 0.0,
             };
-            [input(i), linear(code(i) + change) as f32]
+            [input(i), linear(code(i) + offset) as f32]
         }))
         .unwrap()
     };
-    let look = CameraLook { matrix: Mat3::IDENTITY, tone: tone(0.0, 0.0), hue_sat: None };
-    let proposed = tone(1.0, 0.4);
+    let look = CameraLook { matrix: Mat3::IDENTITY, tone: tone([0.0; 4]), hue_sat: None };
     let samples = |i, jpeg_offset, count| std::iter::repeat_n(([f64::from(input(i)); 3], [linear(code(i) + jpeg_offset); 3]), count);
-    let supports = |material_offset, small_offset, small_count| {
-        select_wider_repair(&look, &proposed, samples(13, material_offset, 64).chain(samples(15, small_offset, small_count))).is_some()
-    };
 
-    assert!(supports(0.45, 0.0, 0), "a tenth-code mean loss is within the allowance");
-    assert!(!supports(0.30, 0.40, 256), "small improvements cannot hide a systematic loss on materially changed pixels");
-    assert!(!supports(0.45, 0.0, 256), "enough small losses can still worsen the overall mean");
-}
+    let compact = tone([0.0, 1.5, 0.0, 0.0]);
+    assert!(preview_supports_cap(&look, &compact, samples(13, 0.4, 48).chain(samples(25, 0.0, 192))));
+    assert!(!preview_supports_cap(&look, &compact, samples(13, 0.4, 48)), "the loss exceeds the frame budget");
+    assert!(!preview_supports_cap(&look, &compact, samples(13, 1.5, 12)), "the JPEG must cover enough changed pixels");
 
-#[test]
-fn wider_tone_repair_backs_off_only_as_far_as_the_brightness_band_requires() {
-    use super::pairs::select_wider_repair;
+    let with_small_changes = tone([0.0, 1.5, 0.4, 0.0]);
+    let evidence = samples(13, 0.0, 48).chain(samples(15, 0.4, 256));
+    assert!(!preview_supports_cap(&look, &with_small_changes, evidence), "small gains cannot hide a loss on materially changed pixels");
 
-    let tone = |change| {
-        CameraTone::new(std::array::from_fn(|i| {
-            let code = (20 + 6 * i) as f64 + if i == 5 || i == 20 { change } else { 0.0 };
-            [0.01 * (i + 1) as f32, (code / 255.0).powf(2.2) as f32]
-        }))
-        .unwrap()
-    };
-    let look = CameraLook { matrix: Mat3::IDENTITY, tone: tone(0.0), hue_sat: None };
-    let select = |proposed: &CameraTone| {
-        let shadow = look.tone.knots()[5];
-        let midtone = proposed.knots()[20];
-        // The JPEG supports the midtone change and keeps the shadow at its original brightness.
-        let samples = [shadow, midtone].into_iter().flat_map(|[x, y]| std::iter::repeat_n(([f64::from(x); 3], [f64::from(y); 3]), 24));
-        select_wider_repair(&look, proposed, samples)
-    };
-    let shadow_code = |tone: &CameraTone| 255.0 * f64::from(tone.knots()[5][1]).powf(1.0 / 2.2);
-    for (change, expected_fraction) in [(0.8, 0.5), (1.4, 0.25)] {
-        let proposed = tone(change);
-        let selected = select(&proposed).expect("a smaller blend keeps the shadow within its limit");
-        let loss = shadow_code(&selected) - shadow_code(&look.tone);
-        assert!((0.0..=0.5).contains(&loss), "the actual shadow loss is {loss} codes");
-        assert!((loss / change - expected_fraction).abs() < 0.03, "the chosen fraction is {}", loss / change);
-        assert_eq!(selected.knots()[6..20], look.tone.knots()[6..20], "unaffected knots stay fixed");
-    }
-    assert!(select(&tone(3.0)).is_none(), "even a quarter-strength correction loses too much shadow detail");
-    assert!(select(&tone(0.4)).is_none(), "the original proposal never has enough material pairs");
-    assert!(select(&look.tone).is_none(), "an unchanged curve needs no correction");
+    let across_bands = tone([1.5, 0.0, 0.0, 1.5]);
+    let evidence = samples(5, 0.0, 48).chain(samples(20, 1.5, 192));
+    assert!(!preview_supports_cap(&look, &across_bands, evidence), "improvements in a brighter band cannot hide losses in shadows");
 }
 
 /// A smooth camera curve, with no band steeper than its neighbours, keeps its knots in the render, and the tags

@@ -1,7 +1,7 @@
 use super::colour::{PROXY, file_local_look, repair_look, repair_look_with};
 use super::mono::{fit_tone_only_with, monochrome};
 use super::pairs::{
-    Attempt, EDGE_CONTRAST, FitPolicy, TONE_FITS, fit_attempt, fit_partial, jpeg_clipped, local_contrast, search_ordered, select_wider_repair,
+    Attempt, EDGE_CONTRAST, FitPolicy, TONE_FITS, fit_attempt, fit_partial, jpeg_clipped, local_contrast, preview_supports_cap, search_ordered,
 };
 use super::proxy::{CLIP_TOLERANCE, Cr3Framing, LensGeometry, MIN_PREVIEW_FRACTION, extend_tone, proxies, structure_agrees};
 use super::tone::FitContext;
@@ -193,24 +193,21 @@ pub(super) fn repair_against_preview(
     clipped: &[bool],
     jpeg_space: Option<lightcraft_codecs::NamedSpace>,
 ) -> CameraLook {
-    repair_look_with(
-        look,
-        Some(|legacy: &CameraLook, proposed: &CameraTone| {
-            // Stable correspondences from across the photo include shadows and highlights left
-            // out of the full fit's colour pairs. Clipped pixels do not measure luminance.
-            let representative = sensor.data.iter().zip(&reference.data).enumerate().filter_map(|(i, (x, y))| {
-                let y = y.map(f64::from);
-                (!clipped.get(i).copied().unwrap_or(true)
-                    && x.iter().all(|v| v.is_finite())
-                    && y.iter().all(|v| v.is_finite() && *v >= 0.0)
-                    && !jpeg_clipped(y, jpeg_space)
-                    && local_contrast(sensor, i) <= EDGE_CONTRAST
-                    && local_contrast(reference, i) <= EDGE_CONTRAST)
-                    .then(|| (x.map(f64::from), y))
-            });
-            select_wider_repair(legacy, proposed, representative)
-        }),
-    )
+    repair_look_with(look, |legacy: &CameraLook, proposed: &CameraTone| {
+        // Stable correspondences from across the photo include shadows and highlights left
+        // out of the full fit's colour pairs. Clipped pixels do not measure luminance.
+        let representative = sensor.data.iter().zip(&reference.data).enumerate().filter_map(|(i, (x, y))| {
+            let y = y.map(f64::from);
+            (!clipped.get(i).copied().unwrap_or(true)
+                && x.iter().all(|v| v.is_finite())
+                && y.iter().all(|v| v.is_finite() && *v >= 0.0)
+                && !jpeg_clipped(y, jpeg_space)
+                && local_contrast(sensor, i) <= EDGE_CONTRAST
+                && local_contrast(reference, i) <= EDGE_CONTRAST)
+                .then(|| (x.map(f64::from), y))
+        });
+        preview_supports_cap(legacy, proposed, representative)
+    })
 }
 
 /// `sensor` with its clipped pixels set to NaN (left out of every training pair), or `None` when

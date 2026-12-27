@@ -122,7 +122,8 @@ use tone::{FitContext, ToneFit, fit_tone, fit_tone_conditional, highlights};
 /// 44: wider tone repairs make a partial correction to preserve fitted contrast (#3865).
 /// 45: wider tone repairs require support from the photo's camera JPEG (#3865).
 /// 46: wider tone repairs back off when a brightness band exceeds the camera JPEG error limit (#3865).
-pub const LOOK_VERSION: u32 = 46;
+/// 47: cap a narrow fitted slope spike while keeping the curve from its bright edge onward (#3865).
+pub const LOOK_VERSION: u32 = 47;
 
 #[derive(Clone, Debug)]
 pub(crate) struct CameraLook {

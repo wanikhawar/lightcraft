@@ -270,14 +270,12 @@ const SPIKE_NEIGHBOURHOOD: f64 = MAX_SPIKE_WIDTH / 2.0;
 const MIN_NEIGHBOURHOOD_EXCESS: f64 = 0.75;
 const MIN_NEIGHBOURHOOD_RATIO: f64 = 1.5;
 
-/// Spread sharp rises of elasticity over the segment on either side, then soften rises that stand
-/// out only across a wider brightness neighbourhood. Each repair moves toward the log-log line
-/// between the window's existing endpoints, keeping monotonicity and total contrast across it.
-fn flatten_spikes(knots: [[f32; 2]; 32], wider: bool) -> ([[f32; 2]; 32], [[f32; 2]; 32]) {
+/// Spread sharp rises of elasticity over the segment on either side, keeping the window's endpoints.
+fn flatten_spikes(knots: [[f32; 2]; 32]) -> [[f32; 2]; 32] {
     let u: [f64; 32] = std::array::from_fn(|i| f64::from(knots[i][0]).ln());
     let mut v: [f64; 32] = std::array::from_fn(|i| (f64::from(knots[i][1]) + ELASTICITY_BLACK).ln());
     if u.iter().chain(v.iter()).any(|x| !x.is_finite()) || u.windows(2).any(|w| w[1] <= w[0]) {
-        return (knots, knots);
+        return knots;
     }
     let straighten = |outputs: &mut [f64; 32], lo: usize, hi: usize| {
         for k in lo + 1..hi {
@@ -299,22 +297,23 @@ fn flatten_spikes(knots: [[f32; 2]; 32], wider: bool) -> ([[f32; 2]; 32], [[f32;
         moved[a..=b].fill(true);
     }
 
-    let to_knots = |outputs: &[f64; 32]| {
-        let mut out = knots;
-        let mut previous = 0.0f32;
-        for i in 0..32 {
-            if moved[i] || outputs[i] != v[i] {
-                out[i][1] = ((outputs[i].exp() - ELASTICITY_BLACK) as f32).max(previous).max(0.0);
-            }
-            previous = out[i][1];
+    let mut out = knots;
+    let mut previous = 0.0f32;
+    for i in 0..32 {
+        if moved[i] {
+            out[i][1] = ((v[i].exp() - ELASTICITY_BLACK) as f32).max(previous).max(0.0);
         }
-        out
-    };
-    let legacy = to_knots(&v);
-    if !wider {
-        return (legacy, legacy);
+        previous = out[i][1];
     }
+    out
+}
 
+/// Cap the strongest remaining narrow rise, keeping the fitted brightness and response from its
+/// bright edge onward. Return to the original curve as soon as the capped line meets it in shadows.
+fn cap_preview_spike(tone: &CameraTone) -> Option<CameraTone> {
+    let knots = tone.knots().map(|k| k.map(f64::from));
+    let u = knots.map(|k| k[0].ln());
+    let v = knots.map(|k| (k[1] + ELASTICITY_BLACK).ln());
     // The nearest knots at least half a stop away keep the comparison on a brightness scale
     // even when the fit samples the JPEG densely. Without a knot within a stop the comparison
     // would span too much of the curve.
@@ -323,27 +322,52 @@ fn flatten_spikes(knots: [[f32; 2]; 32], wider: bool) -> ([[f32; 2]; 32], [[f32;
         let i = u.partition_point(|&k| k < x + SPIKE_NEIGHBOURHOOD);
         u.get(i).filter(|&&k| k - x <= MAX_SPIKE_WIDTH).map(|_| i)
     });
-    // Find all wider repairs on a copy so overlapping windows still get only one partial correction.
-    let mut target = v;
-    for _ in 0..64 {
-        let slope = |a: usize, b: usize| (target[b] - target[a]) / (u[b] - u[a]);
-        let spike = (1..30)
-            .flat_map(|a| (a + 1..31).map(move |b| (a, b)))
-            .filter(|&(a, b)| u[b] - u[a] <= SPIKE_NEIGHBOURHOOD)
-            .filter_map(|(a, b)| {
-                let (lo, hi) = (left[a]?, right[b]?);
-                let run = slope(a, b);
-                let flank = slope(lo, a).max(slope(b, hi));
-                (run - flank > MIN_NEIGHBOURHOOD_EXCESS && run > MIN_NEIGHBOURHOOD_RATIO * flank).then_some((lo, hi, run - flank))
-            })
-            .max_by(|x, y| x.2.total_cmp(&y.2));
-        let Some((lo, hi, _)) = spike else { break };
-        straighten(&mut target, lo, hi);
+    let elasticity = |a: usize, b: usize| (v[b] - v[a]) / (u[b] - u[a]);
+    let (lo, a, b, run, flank) = (1..30)
+        .flat_map(|a| (a + 1..31).map(move |b| (a, b)))
+        .filter(|&(a, b)| u[b] - u[a] <= SPIKE_NEIGHBOURHOOD)
+        .filter_map(|(a, b)| {
+            let (lo, hi) = (left[a]?, right[b]?);
+            let run = elasticity(a, b);
+            let flank = elasticity(lo, a).max(elasticity(b, hi));
+            (run - flank > MIN_NEIGHBOURHOOD_EXCESS && run > MIN_NEIGHBOURHOOD_RATIO * flank).then_some((lo, a, b, run, flank))
+        })
+        .max_by(|x, y| (x.3 - x.4).total_cmp(&(y.3 - y.4)))?;
+
+    let [pin_x, pin_y] = knots[b];
+    // Remove half the excess elasticity. Express that secant in linear light, where CameraTone
+    // interpolates, so the fitted and capped segments have an exact intersection.
+    let cap = f64::midpoint(run, flank);
+    let slope = -(pin_y + ELASTICITY_BLACK) * (cap * (u[a] - u[b])).exp_m1() / (pin_x - knots[a][0]);
+    let level = |x| pin_y + slope * (x - pin_x);
+    let residual = |[x, y]| y - level(x);
+    let last_fitted = (lo..a).rev().find(|&i| residual(knots[i]) >= 0.0)?;
+    let [x0, _] = knots[last_fitted];
+    let [x1, _] = knots[last_fitted + 1];
+    let r0 = residual(knots[last_fitted]);
+    let r1 = residual(knots[last_fitted + 1]);
+    if r1 >= 0.0 {
+        return None;
     }
-    // Keep two thirds of the fitted log contrast so a peak is softened without transferring
-    // its full contrast to neighbouring tones. Mixing two monotone curves preserves their order.
-    let blended = std::array::from_fn(|i| v[i] + (target[i] - v[i]) / 3.0);
-    (legacy, to_knots(&blended))
+    let join = x0 + (x1 - x0) * (r0 / (r0 - r1));
+    let mut capped = *tone.knots();
+    // Keep the intersection as a knot and space any extra knots along the new segment.
+    let joined_by_existing = usize::from(join as f32 == capped[last_fitted][0]);
+    let interior = &mut capped[last_fitted + 1..b];
+    let span = interior.len() + joined_by_existing;
+    for (i, knot) in interior.iter_mut().enumerate() {
+        let x = join + (pin_x - join) * (i + joined_by_existing) as f64 / span as f64;
+        *knot = [x as f32, level(x) as f32];
+    }
+    // A candidate must still meet the mandatory bound even when its line rejoins low on the toe.
+    if capped[last_fitted..=b].windows(2).any(|w| {
+        let [x0, y0] = w[0].map(f64::from);
+        let [x1, y1] = w[1].map(f64::from);
+        ((y1 + ELASTICITY_BLACK) / (y0 + ELASTICITY_BLACK)).ln() > MAX_TONE_ELASTICITY * (x1 / x0).ln()
+    }) {
+        return None;
+    }
+    CameraTone::new(capped)?.with_chroma(*tone.chroma())
 }
 
 /// Spread each segment still steeper than [`MAX_TONE_ELASTICITY`] over a window widened until its average
@@ -398,21 +422,20 @@ fn spread_steep_segments(knots: [[f32; 2]; 32]) -> [[f32; 2]; 32] {
 }
 
 /// Final repairs available even when the JPEG cannot judge the wider correction.
-pub(super) fn repair_look(look: CameraLook) -> CameraLook {
-    repair_look_with(look, None::<fn(&CameraLook, &CameraTone) -> Option<CameraTone>>)
+pub(super) fn repair_look(mut look: CameraLook) -> CameraLook {
+    let bounded = bound_tone(&look.tone);
+    look.tone = CameraTone::new(flatten_spikes(*bounded.knots())).and_then(|t| t.with_chroma(*bounded.chroma())).unwrap_or(bounded);
+    look
 }
 
 /// Apply the mandatory repairs first. Compare the optional correction to that same baseline.
-pub(super) fn repair_look_with(mut look: CameraLook, select: Option<impl FnOnce(&CameraLook, &CameraTone) -> Option<CameraTone>>) -> CameraLook {
-    let bounded = bound_tone(&look.tone);
-    let (legacy, proposed) = flatten_spikes(*bounded.knots(), select.is_some());
-    let tone = |knots| CameraTone::new(knots).and_then(|t| t.with_chroma(*bounded.chroma()));
-    look.tone = tone(legacy).unwrap_or(bounded);
-    if let Some(select) = select
-        && let Some(proposed) = tone(proposed).filter(|p| *p != look.tone)
-        && let Some(repair) = select(&look, &proposed)
+pub(super) fn repair_look_with(look: CameraLook, accepts: impl FnOnce(&CameraLook, &CameraTone) -> bool) -> CameraLook {
+    let mut look = repair_look(look);
+    if let Some(proposed) = cap_preview_spike(&look.tone)
+        && proposed != look.tone
+        && accepts(&look, &proposed)
     {
-        look.tone = repair;
+        look.tone = proposed;
     }
     look
 }
