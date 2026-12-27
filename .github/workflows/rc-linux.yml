@@ -17,14 +17,14 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: wanikhawar/craft-libs
-          ref: 68a0037799f5c5ace2d25998f230ebb45fe381ad
+          ref: 52b7bfd516a440a06ff6b866dd6b295c79a0ea63
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - name: Verify candidate and formatting
         run: |
-          test "$(git rev-parse HEAD)" = 68a0037799f5c5ace2d25998f230ebb45fe381ad
+          test "$(git rev-parse HEAD)" = 52b7bfd516a440a06ff6b866dd6b295c79a0ea63
           git log -1 --oneline
           cargo fmt -p craft-metadata -p craft-raw -- --check
       - name: Run crate suites
