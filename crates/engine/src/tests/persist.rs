@@ -120,6 +120,28 @@ fn a_re_export_does_not_report_an_unsaved_history_boundary_as_saved() {
 }
 
 #[test]
+fn a_contact_sheet_reports_both_the_pdf_and_failed_boundary_save_on_retry() {
+    let store = Flaky::default();
+    let mut s = open(&store, true);
+    let id = s.selection.active.unwrap();
+    s.execute("develop.set", &json!({"control": "light.exposure", "value": 1})).unwrap();
+    let dir = super::TestDir::new("contact-sheet-unsaved");
+    store.set_failing(true);
+    for name in ["first.pdf", "second.pdf"] {
+        let path = dir.join(name);
+        let reply = s.execute("export.contactSheet", &json!({"path": path, "ids": [id.0]})).unwrap();
+        assert_eq!(reply["path"].as_str(), path.to_str());
+        assert!(path.is_file());
+        assert!(reply["notSaved"].as_str().is_some_and(|reason| reason.contains("disk full")), "{reply}");
+    }
+    store.set_failing(false);
+    let path = dir.join("saved.pdf");
+    let reply = s.execute("export.contactSheet", &json!({"path": path, "ids": [id.0]})).unwrap();
+    assert!(reply.get("notSaved").is_none(), "{reply}");
+    assert!(!open(&store.crash_copy(), true).catalog.photo(id).unwrap().history_exports.is_empty());
+}
+
+#[test]
 fn failed_append_fails_the_command_and_is_retried() {
     let store = Flaky::default();
     let mut s = open(&store, true);

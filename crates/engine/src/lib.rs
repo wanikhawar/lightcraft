@@ -801,7 +801,8 @@ pub struct Session {
     /// (a catalog-only edit of data the sidecar writer does not emit); consumed when the command ends.
     pub(crate) skip_auto_write: bool,
     /// Set by a command that has made or erased files a caller must learn of even when the catalog can't be saved: the
-    /// save's error is then `notSaved` in its result, in place of [`EngineError::NotSaved`]; consumed when the command ends.
+    /// save's error is then `notSaved` in its result, including when retrying earlier catalog changes. Consumed when
+    /// the command ends.
     pub(crate) not_saved_in_result: bool,
     /// The running command's result says, as `notSaved`, that the preferences could not be written: taken out again
     /// when the save at its end writes them.
@@ -1543,8 +1544,9 @@ impl Session {
             // can't be appended, it fails with `NotSaved`, except that a command which set `not_saved_in_result`
             // and answers with an object succeeds with the save's error as `notSaved` in its result. Either way the
             // change stays applied in memory and queued, and the next save (any later command, or the frame loop)
-            // retries it. Other persistence trouble (a failed compaction, an older queued change still unwritten by
-            // a command that changed nothing) doesn't fail the command; `library.info` reports it.
+            // retries it. A command that opts in after writing a file also reports a failed retry, even if it
+            // queued nothing new, as when re-exporting the same History step. Other commands with no new records
+            // report their own result; `library.info` reports the pending save.
             let produced = self.pending_log.len() > log_start;
             let saved = self.persist();
             if prefs_told
@@ -1554,7 +1556,7 @@ impl Session {
                 o.remove("notSaved");
             }
             if let Err(e @ EngineError::NotSaved(_)) = saved
-                && produced
+                && (produced || in_result)
                 && let Ok(v) = &mut r
             {
                 match v {
