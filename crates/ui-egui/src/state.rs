@@ -623,7 +623,7 @@ pub struct UiState {
     pub crop_reset_photos: HashSet<(u64, lightcraft_catalog::PhotoId)>,
     /// A reset still being previewed by an open interaction.
     #[serde(skip)]
-    pub(crate) pending_crop_reset: Option<PendingCropReset>,
+    pub pending_crop_reset: Option<PendingCropReset>,
     /// The saved or built-in aspect ratio picked in the aspect menu, for each photo it was picked on: a saved ratio and
     /// another saved one or a built-in can be the same shape (or the photo's own), and the menu shows the one picked
     /// while that photo's crop is locked to its shape (review of #3762). Another photo's crop of the same shape is not
@@ -1685,8 +1685,9 @@ fn lenient_ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D:
     Ok(value.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect())
 }
 
+/// A crop reset preview tied to a library and an open interaction.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct PendingCropReset {
+pub struct PendingCropReset {
     pub(crate) library: u64,
     pub(crate) interaction: u64,
     pub(crate) photo: lightcraft_catalog::PhotoId,
