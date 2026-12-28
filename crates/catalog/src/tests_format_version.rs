@@ -1356,7 +1356,7 @@ fn mask_curves_wait_for_the_snapshot_upgrade_and_replay() {
     let mut curved = plain.clone();
     curved.masks[0].curve = mask_curve();
     let edit = |settings| Op::SetDevelop { id, settings: Arc::new(settings), label: "Curve".into(), edited: None };
-    let step = HistoryStep { label: "Curve".into(), settings: Arc::new(curved.clone()), start: false };
+    let step = HistoryStep { label: "Curve".into(), settings: Arc::new(curved.clone()), start: false, control: None };
     let change = Op::Batch { ops: vec![edit(curved), Op::PushHistory { id, step }] };
 
     let before = files.get(LOG);
@@ -1385,7 +1385,7 @@ fn older_catalogs_already_carrying_a_mask_curve_require_an_upgrade() {
     let previous = MASK_CURVE_FORMAT_VERSION - 1;
     let mask = Mask { id: 1, curve: mask_curve(), ..Default::default() };
     let settings = Arc::new(DevelopSettings { masks: vec![mask], ..Default::default() });
-    let op = Op::PushHistory { id, step: HistoryStep { label: "Curve".into(), settings, start: false } };
+    let op = Op::PushHistory { id, step: HistoryStep { label: "Curve".into(), settings, start: false, control: None } };
     let mut edited = base.clone();
     edited.apply(op.clone()).unwrap();
 
