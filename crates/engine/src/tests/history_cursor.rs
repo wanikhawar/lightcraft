@@ -242,6 +242,27 @@ fn an_export_during_a_drag_commits_it_so_the_published_look_is_protected() {
 }
 
 #[test]
+fn export_settles_auto_sync_before_preparing_a_recipient_listed_first() {
+    use crate::export::{ExportOptions, export_photo, prepare_batch};
+
+    let mut s = Session::with_demo();
+    let source = s.active().unwrap();
+    let recipient = s.catalog.photos().find(|p| p.id != source).unwrap().id;
+    let options = ExportOptions::from_json(&json!({"format": "png", "longEdge": 32, "metadata": "none"}));
+    let before = export_photo(&mut s, recipient, &options, 1).unwrap().bytes;
+    s.execute("library.select", &json!({"ids": [source.0, recipient.0], "active": source.0})).unwrap();
+    s.execute("develop.autoSync", &json!({"on": true})).unwrap();
+    s.execute("develop.beginInteraction", &json!({"label": "Exposure"})).unwrap();
+    s.execute("develop.set", &json!({"control": "light.exposure", "value": 1})).unwrap();
+
+    let mut items = prepare_batch(&mut s, &[recipient, source], &options).unwrap();
+    let exported = items.remove(0).run().unwrap().bytes;
+    let synced = export_photo(&mut s, recipient, &options, 1).unwrap().bytes;
+    assert_ne!(synced, before, "Auto Sync changed the recipient's look");
+    assert_eq!(exported, synced, "the first prepared item already reflects Auto Sync");
+}
+
+#[test]
 fn a_batch_that_names_a_photo_twice_records_the_look_that_was_written() {
     use crate::export::{Destination, Disk, ExportOptions, PublishedBatch, prepare_batch, run_batch_with_history, write_file};
 

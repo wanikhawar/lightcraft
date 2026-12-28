@@ -126,13 +126,15 @@ fn a_contact_sheet_that_cannot_save_its_boundary_still_replies() {
     let mut s = open(&store, true);
     s.execute("develop.set", &json!({"control": "light.exposure", "value": 1})).unwrap();
     let dir = super::TestDir::new("contact-sheet-unsaved");
-    let path = dir.join("sheet.pdf").to_string_lossy().into_owned();
     store.set_failing(true);
-    let reply = s.execute("export.contactSheet", &json!({"path": path})).unwrap();
-    assert!(reply["notSaved"].as_str().is_some_and(|e| e.contains("disk full")), "{reply}");
-    assert_eq!(reply["path"], json!(path));
-    assert!(std::path::Path::new(&path).is_file());
-    assert!(s.unsaved().is_some(), "the boundary stays queued");
+    for name in ["sheet.pdf", "sheet-again.pdf"] {
+        let path = dir.join(name).to_string_lossy().into_owned();
+        let reply = s.execute("export.contactSheet", &json!({"path": path})).unwrap();
+        assert!(reply["notSaved"].as_str().is_some_and(|e| e.contains("disk full")), "{reply}");
+        assert_eq!(reply["path"], json!(path));
+        assert!(std::path::Path::new(&path).is_file());
+        assert!(s.unsaved().is_some(), "the boundary stays queued");
+    }
     store.set_failing(false);
     s.execute("library.info", &json!({})).unwrap();
     assert_eq!(s.unsaved(), None);

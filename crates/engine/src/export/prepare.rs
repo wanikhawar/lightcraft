@@ -293,6 +293,7 @@ pub fn prepare_export(
     o: &ExportOptions,
     seq: usize,
 ) -> Result<PreparedExport, String> {
+    session.settle_interaction_for_export(&[id])?;
     let guard = std::sync::Arc::new(session.original_guard());
     let album_name = export_album_name(session);
     prepare_guarded(session, id, o, seq, guard, None, album_name.as_deref())
@@ -300,6 +301,10 @@ pub fn prepare_export(
 
 /// [`prepare_export`] for each of `ids` in order (`{seq}` = position, from 1).
 pub fn prepare_batch(session: &mut crate::Session, ids: &[lightcraft_catalog::PhotoId], o: &ExportOptions) -> Result<Vec<PreparedExport>, String> {
+    if ids.iter().any(|&id| session.catalog.photo(id).is_none()) {
+        return Err("no such photo".into());
+    }
+    session.settle_interaction_for_export(ids)?;
     let guard = std::sync::Arc::new(session.original_guard());
     // the whole batch goes to one dated folder: the time is read once
     let now = super::place::local_now();
@@ -316,7 +321,6 @@ fn prepare_guarded(
     now: Option<chrono::NaiveDateTime>,
     album: Option<&str>,
 ) -> Result<PreparedExport, String> {
-    session.settle_interaction_for_export(id)?;
     let p = session.catalog.photo(id).ok_or("no such photo")?;
     let file_name = o.file_name_for(p, seq);
     let source_dir = original_folder(&p.source);

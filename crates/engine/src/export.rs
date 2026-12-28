@@ -67,11 +67,10 @@ pub(crate) struct PreparedHistoryExport {
 }
 
 impl crate::Session {
-    /// Commit the edit in progress on photo `id` (a slider drag, `develop.beginInteraction`) before an export of
-    /// it is prepared. What is rendered is what the catalog holds, drag preview included: left open, that look
-    /// would be committed later as a History step no boundary protects.
-    pub(crate) fn settle_interaction_for_export(&mut self, id: lightcraft_catalog::PhotoId) -> Result<(), String> {
-        if self.interaction.as_ref().is_some_and(|i| i.photo == id) {
+    /// Commit an open edit on an exported photo before capturing any render settings. Auto Sync
+    /// can also change other photos in the export, so settle once for the entire selection.
+    pub(crate) fn settle_interaction_for_export(&mut self, ids: &[lightcraft_catalog::PhotoId]) -> Result<(), String> {
+        if self.interaction.as_ref().is_some_and(|i| ids.contains(&i.photo)) {
             self.end_interaction().map_err(|e| e.to_string())?;
         }
         Ok(())
