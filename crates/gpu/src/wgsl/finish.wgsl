@@ -1265,7 +1265,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         delta += tx * 1.1 * clamp(det, -1.0, 1.0) * tame;
     }
     let sp = lt[13] * 0.6 + pf(F_SHARPEN);
-    if (pu(F_SHARPEN_V3) != 0u && sp != 0.0 && pu(F_HAS_SHP) != 0u) {
+    let detail_n = pu(F_CAMERA_DETAIL_N);
+    var global_sharp = 0.0;
+    if (pu(F_SHARPEN_V3) != 0u && (sp != 0.0 || (detail_n != 0u && pf(F_SHARPEN) != 0.0)) && pu(F_HAS_SHP) != 0u) {
         let det = l_pre - tex[pu(F_SHP_OFF) + i];
         let sm = pf(F_SHARPEN_MASK);
         var mk = 1.0;
@@ -1273,6 +1275,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             mk = sstep(sm * 0.1, sm * 0.1 + 0.06, abs(det));
         }
         delta += sp * pf(F_SHARPEN_GAIN) * 7.0 * mk * det / (1.0 + abs(det) / pf(F_SHARPEN_LIMIT));
+        if (detail_n != 0u) {
+            global_sharp = pf(F_SHARPEN) * pf(F_SHARPEN_GAIN) * 7.0 * mk * det / (1.0 + abs(det) / pf(F_SHARPEN_LIMIT));
+        }
     } else if (pu(F_SHARPEN_V3) == 0u && sp != 0.0 && pu(F_HAS_TEX) != 0u) {
         let det = l_pre - tex[i];
         let sm = pf(F_SHARPEN_MASK);
@@ -1286,6 +1291,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (l_noise != 0.0 && pu(F_HAS_TEX) != 0u) {
         let det = l_pre - tex[i];
         delta -= clamp(l_noise, -1.0, 1.0) * 0.9 * det * (1.0 - sstep(0.1, 0.5, abs(det)));
+    }
+    if (detail_n != 0u && pu(F_HAS_TEX) != 0u) {
+        let blur = tex[i];
+        let exposed_blur = blur + ev + shift;
+        let x = clamp((exposed_blur - pf(F_CAMERA_DETAIL_MIN_EV)) * pf(F_CAMERA_DETAIL_SAMPLES_PER_EV), 0.0, f32(detail_n - 1u));
+        let j = min(u32(x), detail_n - 2u);
+        let offset = pu(F_CAMERA_DETAIL_OFF) + j;
+        let r = aux[offset] + (aux[offset + 1u] - aux[offset]) * (x - f32(j));
+        let det = l_pre - blur + global_sharp;
+        delta += -(1.0 - r) * det * (1.0 - sstep(0.1, 0.5, abs(det)));
     }
     if (delta != 0.0) {
         c = c * exp2(delta);

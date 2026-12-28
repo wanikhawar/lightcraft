@@ -20,6 +20,38 @@ const MAX_LSB: u8 = 3;
 const HDR_MEAN_STEPS: f64 = 0.02;
 const HDR_MAX_STEPS: f64 = 1.0;
 
+#[test]
+fn fitted_raw_detail_limit_matches_cpu_with_sharpening() {
+    if !gpu() {
+        return;
+    }
+    let tone = |slope: f32| {
+        let mut log_y = 0.015f32.ln();
+        lightcraft_pipeline::tone::CameraTone::new(std::array::from_fn(|i| {
+            let x = 0.004 * 1.15f32.powi(i as i32);
+            if i > 0 {
+                log_y += 1.15f32.ln() * if (15..=17).contains(&i) { slope } else { 0.9 };
+            }
+            [x, log_y.exp() - 0.002]
+        }))
+        .unwrap()
+    };
+    let curve = tone(2.4);
+    let center = curve.knots()[16][0];
+    let raw = SourceInfo { raw: true, camera_tone: Some(curve), tone_before_wider_repair: Some(tone(1.5)), ..Default::default() };
+    let mut src = Rgb32f::new(640, 64);
+    for (i, pixel) in src.data.iter_mut().enumerate() {
+        *pixel = if i % 8 < 4 { [center * 1.03; 3] } else { [center * 0.97; 3] };
+    }
+    let src = Arc::new(src);
+    let mut s = DevelopSettings { process: Process::V48.version(), ..Default::default() };
+    s.detail.sharpen_amount = 40.0;
+    s.light.exposure = 0.04;
+    let req = RenderRequest::fit(640, 64);
+    assert!(lightcraft_pipeline::plan(&src, &raw, &s, &req).camera_detail.is_some());
+    check("V48 fitted RAW detail and sharpening", &src, &raw, &s, &req);
+}
+
 fn gpu() -> bool {
     let ok = lightcraft_gpu::available();
     if !ok {

@@ -28,6 +28,7 @@
 pub mod auto;
 pub mod blemish;
 mod bridge;
+pub mod camera_detail;
 pub mod color_table;
 pub mod colorops;
 pub mod crystal;
@@ -143,6 +144,9 @@ pub struct SourceInfo {
     /// the developed pixels (Bradford, linear Rec.2020).
     pub camera_color: Option<Arc<CameraColor>>,
     pub camera_tone: Option<tone::CameraTone>,
+    /// Per-photo JPEG tone after mandatory repairs, before the wider repair. This also identifies
+    /// camera curves eligible for process V48's detail limiter.
+    pub tone_before_wider_repair: Option<tone::CameraTone>,
     /// `camera_tone` is an imported DNG camera profile's (`.dcp`) `ProfileToneCurve`: the tone map
     /// then runs per channel in linear ProPhoto RGB, as Adobe applies a profile's curve (DNG SDK
     /// `RefBaselineRGBTone`), instead of on luminance (issue #5147, [`default_tone::rgb_tone`]).
@@ -194,6 +198,7 @@ impl Default for SourceInfo {
             legacy_relative_wb: false,
             camera_color: None,
             camera_tone: None,
+            tone_before_wider_repair: None,
             camera_tone_rgb: false,
             default_tone: None,
             camera_rgb: None,
@@ -657,6 +662,8 @@ pub struct Plan<'a> {
     pub full: (geometry::Frame, usize, usize),
     /// Tone sliders as Lightroom applies them on Apple ProRAW ([`proraw::active`]).
     pub lr_tone: bool,
+    /// Process V48's detail multiplier against exposed, blurred scene luminance.
+    pub camera_detail: Option<Arc<camera_detail::Weights>>,
     /// The whole frame's neighbourhood for Lightroom's Highlights / Shadows on Apple ProRAW, at
     /// reduced size, for a windowed render (whose pixels hold a small part of it; see
     /// [`local::frame_context`]).
@@ -703,6 +710,7 @@ fn plan_with<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &
     let native_long = info.native_long.unwrap_or(0).max(src_long).max(1);
     let detail_scale = local::detail_scale(px_per_long, native_long);
     let lr_tone = proraw::active(s, info).is_some();
+    let camera_detail = camera_detail::weights(s, info).map(Arc::new);
     let mut fixed_air = None;
     let mut frame_context = None;
     let mut keep = None;
@@ -733,6 +741,17 @@ fn plan_with<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &
             // render; a grown window is cut back to the request)
             let work = if req.depth == OutputDepth::U8 { spots::window_for_reads(s, &frame, full_w, full_h, px_per_long, win) } else { win };
             let mut work = lens_blur::window_for_reads(s, masks::max_masks(&frame, full_w, full_h), full_w, full_h, px_per_long, work);
+            if camera_detail.is_some() {
+                // The limiter reads both the texture band and the global sharpening band.
+                let texture = craft_develop::local::texture_sigma(px_per_long);
+                let sharpen = craft_develop::local::sharpen_sigma(local::sharpen_sigma_raw(s, px_per_long, native_long as f64));
+                let halo = (3.0 * texture.max(sharpen)).ceil() as usize;
+                let x = work.x.saturating_sub(halo);
+                let y = work.y.saturating_sub(halo);
+                let right = (work.x + work.w + halo).min(full_w);
+                let bottom = (work.y + work.h + halo).min(full_h);
+                work = PixelWindow { x, y, w: right - x, h: bottom - y };
+            }
             if local::joint_colour_nr(s)
                 && let Some(params) = local::nrc_params(s, detail_scale)
             {
@@ -813,6 +832,7 @@ fn plan_with<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &
         mattes: info.mattes.clone(),
         full,
         lr_tone,
+        camera_detail,
         frame_context,
     }
 }

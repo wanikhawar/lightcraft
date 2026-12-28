@@ -62,6 +62,7 @@ pub fn sample(
         space: req.space,
         draft: req.quality == crate::Quality::Draft,
         profile_look_applied: plan.profile_look_applied,
+        camera_detail: plan.camera_detail.clone(),
     });
     // Truncate after profile expansion, which can itself add curves, mixer edits and grading.
     let ops = &mut fp.ops.ops;

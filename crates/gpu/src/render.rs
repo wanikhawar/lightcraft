@@ -984,8 +984,7 @@ pub(crate) fn render(
     // The largest image binding is either RGB or all visible mask alphas
     // followed by the three optional chromaticity channels.
     let count = lightcraft_pipeline::masks::evaluated(&plan.settings.masks, &plan.frame, w, h).count();
-    let chroma =
-        count != 0 && local::plane_sigmas(&plan.settings, plan.px_per_long, plan.native_long as f64, req.quality, plan.lr_tone).chroma.is_some();
+    let chroma = count != 0 && local::plan_plane_sigmas(&plan, req.quality).chroma.is_some();
     let stride = (count + if chroma { 3 } else { 0 }).max(3);
     if n as u64 > gpu.limit() / 4 / stride as u64 {
         let rows = (gpu.limit() / 4 / stride as u64 / w.max(1) as u64) as usize;
@@ -1329,6 +1328,7 @@ impl Finish {
             space: req.space,
             draft: req.quality == lightcraft_pipeline::Quality::Draft,
             profile_look_applied: plan.profile_look_applied,
+            camera_detail: plan.camera_detail.clone(),
         });
         // soft proofing as the CPU's `finish` sets it up (an output-device table never gets here: see `render`)
         fp.proof = req.proof.map(|pr| pr.params(req.space));
@@ -1438,7 +1438,7 @@ fn banded(
     // pixels. Bind the actual tables once so a device limit rejects this
     // path before the CPU has run noise reduction and the other filters.
     let terms: Vec<_> = lightcraft_pipeline::masks::evaluated(&plan.settings.masks, &plan.frame, w, h).map(|m| mask_terms(&m.adjust)).collect();
-    let planes = local::plane_sigmas(&plan.settings, plan.px_per_long, plan.native_long as f64, req.quality, plan.lr_tone);
+    let planes = local::plan_plane_sigmas(plan, req.quality);
     let present = Present {
         clarity: planes.clarity.is_some(),
         texture: planes.texture.is_some(),
@@ -2131,7 +2131,7 @@ struct Prep {
 fn prepare(cx: &mut Cx<'_>, lin: &Buf, plan: &Plan<'_>, req: &RenderRequest, planes: &mut Planes) -> Prep {
     let (w, h) = (plan.w, plan.h);
     let n = w * h;
-    let sig = local::plane_sigmas(&plan.settings, plan.px_per_long, plan.native_long as f64, req.quality, plan.lr_tone);
+    let sig = local::plan_plane_sigmas(plan, req.quality);
     let log_l = match &planes.log_l {
         Some(b) => b.clone(),
         None => {

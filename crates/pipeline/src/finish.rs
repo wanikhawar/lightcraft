@@ -20,7 +20,7 @@ pub use craft_develop::finish::{
 };
 
 #[inline]
-fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
+pub(crate) fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -212,6 +212,7 @@ impl GrainModel {
             | Process::V30
             | Process::V31
             | Process::V37
+            | Process::V48
                 if draft =>
             {
                 crate::crystal::CrystalGrain::draft(g, px_per_long).map(GrainModel::Crystal)
@@ -233,7 +234,8 @@ impl GrainModel {
             | Process::V28
             | Process::V30
             | Process::V31
-            | Process::V37 => crate::crystal::CrystalGrain::new(g, px_per_long).map(GrainModel::Crystal),
+            | Process::V37
+            | Process::V48 => crate::crystal::CrystalGrain::new(g, px_per_long).map(GrainModel::Crystal),
         }
     }
 }
@@ -430,6 +432,8 @@ pub struct FinishParams {
     pub sharpen_limit: f32,
     /// Response compensation for a sharpening radius below one output pixel.
     pub sharpen_gain: f32,
+    /// Process V48's RAW detail weights, in exposed log2 luminance.
+    pub camera_detail: Option<std::sync::Arc<crate::camera_detail::Weights>>,
     /// Airlight after and before exposure, exposure gain and EV (see [`crate::Prepared`]).
     pub air: f32,
     pub air_pre: f32,
@@ -476,13 +480,25 @@ pub struct FinishParamsInput<'a> {
     pub draft: bool,
     /// The profile's imported look put something in `settings` ([`crate::Plan::profile_look_applied`]).
     pub profile_look_applied: bool,
+    pub camera_detail: Option<std::sync::Arc<crate::camera_detail::Weights>>,
 }
 
 impl FinishParams {
     /// Parameters for a `w × h` render into `space`; `ev`/`air_pre` as in [`crate::Prepared`].
     pub fn new(input: FinishParamsInput<'_>) -> FinishParams {
-        let FinishParamsInput { settings: s, frame, info, image_size: (w, h), px_per_long, air_pre, hs_range, space, draft, profile_look_applied } =
-            input;
+        let FinishParamsInput {
+            settings: s,
+            frame,
+            info,
+            image_size: (w, h),
+            px_per_long,
+            air_pre,
+            hs_range,
+            space,
+            draft,
+            profile_look_applied,
+            camera_detail,
+        } = input;
         let effects = s.section_enabled("effects");
         let (clar, tex, dehaze) = if effects {
             ((s.effects.clarity / 100.0) as f32, texture_slider(s.effects.texture, s.process.process()), (s.effects.dehaze / 100.0) as f32)
@@ -533,6 +549,7 @@ impl FinishParams {
         let profile_rgb = s.process.process() >= Process::V23 && info.raw && info.camera_tone.is_some() && info.camera_tone_rgb;
         let rgb_tone = profile_rgb || crate::default_tone::for_source(s, info).is_some();
         FinishParams {
+            camera_detail,
             peak,
             chroma_bound: (s.process.process() >= Process::V28 && !rgb_tone && tone.chroma_lut().iter().any(|&k| k != 1.0))
                 .then(|| ChromaBound::new(&tone)),
@@ -827,7 +844,8 @@ pub fn base_tone(s: &DevelopSettings, info: &SourceInfo, peak: f32) -> ToneMap {
         | Process::V28
         | Process::V30
         | Process::V31
-        | Process::V37 => match crate::default_tone::for_source(s, info).or(info.camera_tone.filter(|_| info.raw)) {
+        | Process::V37
+        | Process::V48 => match crate::default_tone::for_source(s, info).or(info.camera_tone.filter(|_| info.raw)) {
             Some(curve) => ToneMap::camera_rolloff_hdr(&curve, 0.0, 0.0, 0.0, peak),
             None if crate::light_v3::even_blacks(s, info) => ToneMap::rolloff_hdr(l.contrast, 0.0, 0.0, peak),
             None if info.raw => ToneMap::rolloff_hdr(l.contrast, 0.0, l.blacks, peak),
@@ -866,6 +884,7 @@ pub(crate) fn finish(p: &Prepared, plan: &crate::Plan<'_>, info: &SourceInfo, re
         space,
         draft,
         profile_look_applied: plan.profile_look_applied,
+        camera_detail: plan.camera_detail.clone(),
     });
     fp.proof = proof.map(|pr| pr.params(space));
     if let Some(d) = display {
@@ -920,6 +939,7 @@ pub(crate) fn finish_deep(p: &Prepared, plan: &crate::Plan<'_>, info: &SourceInf
         space,
         draft,
         profile_look_applied: plan.profile_look_applied,
+        camera_detail: plan.camera_detail.clone(),
     });
     fp.proof = proof.map(|pr| pr.params(space));
     let trc = fp.out_trc;
@@ -1357,7 +1377,7 @@ fn finish_sdr_rows(p: &Prepared, fp: &FinishParams) -> Vec<[u8; 4]> {
                 let l0 = p.log_l.data[i] + fp.ev;
                 *base = p.base.data[i] + fp.ev + (luma[j] - l0);
             }
-            global_tone_deltas(p, fp, start, &bases[..lanes.len()], &mut delta[..lanes.len()], range);
+            global_tone_deltas(p, fp, start, &bases[..lanes.len()], &luma[..lanes.len()], &mut delta[..lanes.len()], range);
             for (c, d) in lanes.iter_mut().zip(delta) {
                 if d != 0.0 {
                     let gain = d.exp2();
@@ -1401,6 +1421,7 @@ fn global_tone_deltas(
     fp: &FinishParams,
     start: usize,
     bases: &[f32],
+    luminances: &[f32],
     deltas: &mut [f32],
     range: Option<&crate::hs_range::HighlightCurve>,
 ) {
@@ -1440,11 +1461,14 @@ fn global_tone_deltas(
         }
     }
     let sharpen = fp.sharpen;
+    let mut sharpening = [0.0; 32];
     if sharpen != 0.0 {
         if fp.pixel_sharpen {
             if let Some(blur) = &p.sharpen_blur {
                 for (j, d) in deltas.iter_mut().enumerate() {
-                    *d += sharpen * fp.sharpen_gain * sharpen_term(log[j] - blur.data[start + j], fp.sharpen_limit, fp.sharpen_mask);
+                    let amount = sharpen * fp.sharpen_gain * sharpen_term(log[j] - blur.data[start + j], fp.sharpen_limit, fp.sharpen_mask);
+                    *d += amount;
+                    sharpening[j] = amount;
                 }
             }
         } else if let Some(blur) = &p.texture_blur {
@@ -1452,6 +1476,13 @@ fn global_tone_deltas(
                 let detail = log[j] - blur.data[start + j];
                 *d += legacy_sharpen_delta(sharpen, fp.sharpen_mask, detail);
             }
+        }
+    }
+    if let Some(table) = &fp.camera_detail
+        && let Some(blur) = &p.texture_blur
+    {
+        for (j, d) in deltas.iter_mut().enumerate() {
+            *d += camera_detail_delta(table, fp.ev, log[j], luminances[j], blur.data[start + j], sharpening[j]);
         }
     }
 }
@@ -1779,11 +1810,14 @@ fn local_tone_delta(
         delta += texture_delta(texture, detail);
     }
     let sharpen = l_sharp * 0.6 + fp.sharpen;
+    let mut global_sharpening = 0.0;
     if fp.pixel_sharpen {
-        if sharpen != 0.0
+        if (sharpen != 0.0 || (fp.camera_detail.is_some() && fp.sharpen != 0.0))
             && let Some(blur) = &p.sharpen_blur
         {
-            delta += sharpen * fp.sharpen_gain * sharpen_term(p.log_l.data[index] - blur.data[index], fp.sharpen_limit, fp.sharpen_mask);
+            let weight = sharpen_term(p.log_l.data[index] - blur.data[index], fp.sharpen_limit, fp.sharpen_mask);
+            delta += sharpen * fp.sharpen_gain * weight;
+            global_sharpening = fp.sharpen * fp.sharpen_gain * weight;
         }
     } else if sharpen != 0.0
         && let Some(blur) = &p.texture_blur
@@ -1797,7 +1831,19 @@ fn local_tone_delta(
         let detail = p.log_l.data[index] - blur.data[index];
         delta -= l_noise.clamp(-1.0, 1.0) * 0.9 * detail * (1.0 - smooth(0.1, 0.5, detail.abs()));
     }
+    if let Some(table) = &fp.camera_detail
+        && let Some(blur) = &p.texture_blur
+    {
+        delta += camera_detail_delta(table, fp.ev, p.log_l.data[index], l1, blur.data[index], global_sharpening);
+    }
     delta
+}
+
+#[inline]
+fn camera_detail_delta(table: &crate::camera_detail::Weights, ev: f32, log_l: f32, exposed: f32, blur: f32, sharpen: f32) -> f32 {
+    // Exposure and Dehaze shift the neighbourhood just as they shift the base plane.
+    let shift = exposed - (log_l + ev);
+    crate::camera_detail::delta(table, blur + ev + shift, log_l - blur + sharpen)
 }
 
 #[inline]
@@ -2209,6 +2255,7 @@ mod tests {
                 space: OutputSpace::Srgb,
                 draft: false,
                 profile_look_applied: false,
+                camera_detail: None,
             })
             .expo_knee
         };
@@ -2498,6 +2545,7 @@ mod tests {
                 space: OutputSpace::Srgb,
                 draft: false,
                 profile_look_applied: false,
+                camera_detail: None,
             });
             (fp.hl, fp.sh)
         };

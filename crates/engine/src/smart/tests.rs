@@ -105,7 +105,8 @@ fn camera_tone_travels_with_the_proxy() {
     }))
     .unwrap();
     let img = lightcraft_scenes::demo_library()[0].render(64, 40);
-    let info = lightcraft_pipeline::SourceInfo { raw: true, camera_tone: Some(tone), ..Default::default() };
+    let before = CameraTone::new(tone.knots().map(|[x, y]| [x, y * 0.9])).unwrap();
+    let info = lightcraft_pipeline::SourceInfo { raw: true, camera_tone: Some(tone), tone_before_wider_repair: Some(before), ..Default::default() };
     let bytes = encode(&img, Some(&info)).unwrap();
     assert_eq!(decode(&bytes).unwrap().1, Some(tone));
     let dir = temp("tone");
@@ -116,7 +117,9 @@ fn camera_tone_travels_with_the_proxy() {
     let loaded = load(&path).unwrap();
     assert_eq!(loaded.camera_tone, Some(tone));
     let header = lightcraft_pipeline::SourceInfo { raw: true, ..Default::default() };
-    assert_eq!(loaded.info_or(header).camera_tone, Some(tone));
+    let loaded_info = loaded.info_or(header);
+    assert_eq!(loaded_info.camera_tone, Some(tone));
+    assert_eq!(loaded_info.tone_before_wider_repair, Some(before));
     // a hostile curve (reversing knots) is ignored, not trusted
     let nl = MAGIC.len() + bytes[MAGIC.len()..].iter().position(|b| *b == b'\n').unwrap();
     let mut head: serde_json::Value = serde_json::from_slice(&bytes[MAGIC.len()..nl]).unwrap();

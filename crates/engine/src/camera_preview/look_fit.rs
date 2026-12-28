@@ -124,7 +124,7 @@ pub(super) fn with_profile_colour(
         return Some((look, true));
     }
     let tone = pooled.or_else(lightcraft_pipeline::tone::default_raw_camera_tone)?;
-    Some((CameraLook { matrix: colour.0, tone, hue_sat: colour.1 }, false))
+    Some((CameraLook { matrix: colour.0, tone, tone_before_wider_repair: None, hue_sat: colour.1 }, false))
 }
 
 /// Sensor level (normalised, white = 1) at or above which a raw channel counts as clipped, as in

@@ -1,6 +1,7 @@
 use super::{Arc, DcpProfile, Deserialize, DevelopSettings, MediaKind, Photo, Rgb32f, Rgba8, Serialize, SourceInfo};
 
 /// Bump when the pipeline's output changes, to invalidate cached thumbnails.
+/// 111: process V48 limits detail where a fitted RAW camera curve amplifies it (#3865).
 /// 110: wider camera tone repairs back off when a brightness band exceeds the camera JPEG error limit (#3865).
 /// 109: wider camera tone repairs require support from the photo's camera JPEG (#3865).
 /// 108: wider camera tone repairs make a partial correction to preserve fitted contrast (#3865).
@@ -29,7 +30,7 @@ use super::{Arc, DcpProfile, Deserialize, DevelopSettings, MediaKind, Photo, Rgb
 /// 86: pushed shadows keep the camera profile's colour and tone (#2092).
 /// 85: raw decoding keeps negative channels (#2278).
 /// 84: full-size raw demosaic runs on the white-balanced mosaic with a clip mask (#1328).
-pub const RENDER_CACHE_VERSION: u64 = 110;
+pub const RENDER_CACHE_VERSION: u64 = 111;
 
 /// Thumbnails render at one of these long edges (so window/cell size changes reuse the cache).
 pub const THUMB_SIZES: [usize; 4] = [128, 256, 384, 512];

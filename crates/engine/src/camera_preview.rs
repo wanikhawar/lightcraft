@@ -122,12 +122,15 @@ use tone::{FitContext, ToneFit, fit_tone, fit_tone_conditional, highlights};
 /// 44: wider tone repairs make a partial correction to preserve fitted contrast (#3865).
 /// 45: wider tone repairs require support from the photo's camera JPEG (#3865).
 /// 46: wider tone repairs back off when a brightness band exceeds the camera JPEG error limit (#3865).
-pub const LOOK_VERSION: u32 = 46;
+/// 47: persist the fitted curve before wider tone repair for the detail limiter (#3865).
+pub const LOOK_VERSION: u32 = 47;
 
 #[derive(Clone, Debug)]
 pub(crate) struct CameraLook {
     pub matrix: Mat3,
     pub tone: CameraTone,
+    /// File-local JPEG fit after the mandatory repairs, before the wider correction.
+    pub tone_before_wider_repair: Option<CameraTone>,
     /// Hue/saturation correction after `matrix`, in linear ProPhoto RGB (DNG `ProfileHueSatMap`).
     pub hue_sat: Option<HsvTable>,
 }

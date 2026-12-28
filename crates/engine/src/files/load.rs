@@ -316,6 +316,7 @@ fn load_bytes_now(
         // an imported profile's own curve is applied per channel, as Adobe applies it (issue #5147)
         let camera_tone_rgb = dcp.is_some() && profile_curve.is_some();
         let camera_tone = camera_tone_of(dcp.is_some(), camera_look.as_ref().map(|p| p.tone), profile_curve, kept_tone);
+        let tone_before_wider_repair = camera_look.as_ref().filter(|_| dcp.is_none()).and_then(|look| look.tone_before_wider_repair);
         // Apple ProRAW's own profile curve renders in Lightroom's chain from process V17, whose
         // Contrast adapts to the image as decoded (at its own exposure, before any edit).
         // An eligible DNG with a skipped tone fit has no such curve.
@@ -343,6 +344,7 @@ fn load_bytes_now(
                 legacy_relative_wb: scale.legacy_relative,
                 camera_color,
                 camera_tone,
+                tone_before_wider_repair,
                 camera_rgb,
                 camera_tone_rgb,
                 default_tone,

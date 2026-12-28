@@ -473,6 +473,15 @@ pub fn plane_sigmas(s: &DevelopSettings, px_per_long: f64, native_long: f64, q: 
     }
 }
 
+/// Include automatic RAW detail's input in both renderers' shared plane selection.
+pub fn plan_plane_sigmas(plan: &Plan<'_>, q: Quality) -> PlaneSigmas {
+    let mut sigmas = plane_sigmas(&plan.settings, plan.px_per_long, plan.native_long as f64, q, plan.lr_tone);
+    if plan.camera_detail.is_some() {
+        sigmas.texture = Some(craft_develop::local::texture_sigma(plan.px_per_long));
+    }
+    sigmas
+}
+
 /// The spatial planes and mask alphas the per-pixel stage needs for `img` (white-balanced, before
 /// exposure), reusing whatever `planes` and `alphas` already hold for it. Missing planes are
 /// computed side by side (each one alone scales poorly: the guided filters work on small
@@ -481,7 +490,7 @@ pub fn plane_sigmas(s: &DevelopSettings, px_per_long: f64, native_long: f64, q: 
 pub(crate) fn prepare(img: Arc<Rgb32f>, plan: &Plan<'_>, q: Quality, planes: &mut Planes, alphas: Option<&mut masks::AlphaCache>) -> Prepared {
     let (s, frame, px_per_long, mattes) = (&*plan.settings, &plan.frame, plan.px_per_long, plan.mattes.as_ref());
     let log_l = planes.log_l.get_or_insert_with(|| Arc::new(timed("log_l", || img.map(log_lum)))).clone();
-    let sigmas = plane_sigmas(s, px_per_long, plan.native_long as f64, q, plan.lr_tone);
+    let sigmas = plan_plane_sigmas(plan, q);
     let base_key = sigmas.base_key(s);
     let PlaneSigmas {
         base: base_sigma,

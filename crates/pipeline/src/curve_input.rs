@@ -113,6 +113,7 @@ pub(crate) fn finish(p: &crate::Prepared, plan: &crate::Plan<'_>, info: &SourceI
         space: request.space,
         draft: request.quality == crate::Quality::Draft,
         profile_look_applied: plan.profile_look_applied,
+        camera_detail: plan.camera_detail.clone(),
     });
     fp.proof = request.proof.map(|proof| proof.params(request.space));
     if let Some(display) = &request.display {

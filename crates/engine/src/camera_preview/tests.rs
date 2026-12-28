@@ -1041,6 +1041,8 @@ fn a_black_and_white_jpeg_adds_its_tone_on_top_of_the_colour_it_gets_otherwise()
     let toned = CameraLook {
         matrix: Mat3::IDENTITY,
         tone: dro_test_look(&std::array::from_fn(|i| 0.006 * 1.13f32.powi(i as i32)), &|x| x.sqrt()).tone,
+
+        tone_before_wider_repair: None,
         hue_sat: None,
     };
     let camera = lightcraft_raw::spectral::find(Some("Canon"), "Canon EOS 600D").unwrap();
@@ -2549,7 +2551,7 @@ fn fitted_tone_steep_segment_is_smoothed() {
         [xs[i], y.min(0.95)]
     });
     let fitted_tone = CameraTone::new(stepped).unwrap();
-    let fitted = CameraLook { matrix: Mat3::IDENTITY, tone: fitted_tone, hue_sat: None };
+    let fitted = CameraLook { matrix: Mat3::IDENTITY, tone: fitted_tone, tone_before_wider_repair: None, hue_sat: None };
     // The fit is accepted unchanged today: the steep segment's elasticity is ~14, far above the smooth base's ~1.
     let elasticity = |w: &[[f32; 2]]| {
         ((f64::from(w[1][1]) + ELASTICITY_BLACK) / (f64::from(w[0][1]) + ELASTICITY_BLACK)).ln() / (f64::from(w[1][0]) / f64::from(w[0][0])).ln()
@@ -2597,7 +2599,7 @@ fn fitted_tone_steep_segment_is_smoothed() {
 
 /// The look `starting_colour_at` hands the render for a fitted `tone`, and the tags' tone curve read back from it.
 fn rendered_and_tagged(tone: CameraTone) -> (CameraTone, lightcraft_raw::profile::ToneCurve) {
-    let fitted = CameraLook { matrix: Mat3::IDENTITY, tone, hue_sat: None };
+    let fitted = CameraLook { matrix: Mat3::IDENTITY, tone, tone_before_wider_repair: None, hue_sat: None };
     final_look_and_tags(super::colour::repair_look(fitted))
 }
 
@@ -2667,7 +2669,7 @@ fn assert_spike_spread(inside: usize) {
     // read back as LightCraft does (32 knots over 12 stops), against the tags of the unsmoothed look
     let tagged = crate::files::dng_tone_curve(&tagged).expect("the tagged tone curve");
     let t = lightcraft_raw::color::camera_transform_of(&ColorData::default(), Xy::new(0.36, 0.37));
-    let plain = CameraLook { matrix: Mat3::IDENTITY, tone: fitted, hue_sat: None };
+    let plain = CameraLook { matrix: Mat3::IDENTITY, tone: fitted, tone_before_wider_repair: None, hue_sat: None };
     let plain = dng_colour(&ColorData::default(), &crate::files::DngWhite::At(t.white_xy), &t, Some(&plain)).unwrap();
     let plain = crate::files::dng_tone_curve(plain.profile.tone_curve.as_ref().unwrap()).expect("the unsmoothed tone curve");
     assert!(
@@ -2730,12 +2732,14 @@ fn fitted_tone_softens_clustered_slope_rises_and_keeps_broad_contrast() {
         });
         *smooth = y.map_or(*fitted, |y| [y; 3]);
     }
-    let look = CameraLook { matrix: Mat3::IDENTITY, tone: narrow, hue_sat: None };
+    let look = CameraLook { matrix: Mat3::IDENTITY, tone: narrow, tone_before_wider_repair: None, hue_sat: None };
     let clipped = vec![false; sensor.data.len()];
     let repair = |jpeg| super::look_fit::repair_against_preview(look.clone(), &sensor, jpeg, &clipped, None);
     assert_eq!(repair(&fitted_jpeg).tone, narrow, "a camera JPEG with the fitted contrast rejects the wider correction");
     assert_eq!(rendered_and_tagged(narrow).0, narrow, "the optional repair requires camera evidence");
-    let (rendered, tagged) = final_look_and_tags(repair(&smooth_jpeg));
+    let repaired = repair(&smooth_jpeg);
+    assert_eq!(repaired.tone_before_wider_repair, Some(narrow), "the detail guard keeps the curve before the wider repair");
+    let (rendered, tagged) = final_look_and_tags(repaired);
     // Both spikes have a five-segment shoulder on each side in the wider repair window.
     for (lo, hi) in windows {
         let window_slope = elasticity(&narrow, lo, hi);
@@ -2781,7 +2785,7 @@ fn wider_tone_repair_allows_small_losses_and_checks_material_changes_separately(
         }))
         .unwrap()
     };
-    let look = CameraLook { matrix: Mat3::IDENTITY, tone: tone(0.0, 0.0), hue_sat: None };
+    let look = CameraLook { matrix: Mat3::IDENTITY, tone: tone(0.0, 0.0), tone_before_wider_repair: None, hue_sat: None };
     let proposed = tone(1.0, 0.4);
     let samples = |i, jpeg_offset, count| std::iter::repeat_n(([f64::from(input(i)); 3], [linear(code(i) + jpeg_offset); 3]), count);
     let supports = |material_offset, small_offset, small_count| {
@@ -2804,7 +2808,7 @@ fn wider_tone_repair_backs_off_only_as_far_as_the_brightness_band_requires() {
         }))
         .unwrap()
     };
-    let look = CameraLook { matrix: Mat3::IDENTITY, tone: tone(0.0), hue_sat: None };
+    let look = CameraLook { matrix: Mat3::IDENTITY, tone: tone(0.0), tone_before_wider_repair: None, hue_sat: None };
     let select = |proposed: &CameraTone| {
         let shadow = look.tone.knots()[5];
         let midtone = proposed.knots()[20];
@@ -2963,6 +2967,8 @@ fn dro_test_look(xs: &[f32; 32], f: &dyn Fn(f32) -> f32) -> CameraLook {
     CameraLook {
         matrix: Mat3([[1.6, -0.4, -0.2], [-0.2, 1.4, -0.2], [0.0, -0.3, 1.3]]),
         tone: CameraTone::new(xs.map(|x| [x, f(x)])).unwrap().with_chroma([1.3, 1.2, 1.1, 1.0, 1.0, 0.9, 0.6, 0.3]).unwrap(),
+
+        tone_before_wider_repair: None,
         hue_sat: Some(HsvTable { hue_divisions: 4, sat_divisions: 2, val_divisions: 1, data: vec![[5.0, 1.1, 1.0]; 8], srgb_value: false }),
     }
 }
@@ -4910,7 +4916,7 @@ fn only_a_look_with_the_profiles_colour_continues_along_its_pooled_curve() {
     let profile = Mat3([[1.2, -0.1, -0.1], [-0.1, 1.1, 0.0], [0.0, -0.2, 1.2]]);
     let pooled = sampled(camera_curve, 0.0005, 0.9);
     let dark = sampled(|x| 0.9 * camera_curve(x), 0.0005, 0.02);
-    let with = |matrix| CameraLook { matrix, tone: dark, hue_sat: None };
+    let with = |matrix| CameraLook { matrix, tone: dark, tone_before_wider_repair: None, hue_sat: None };
     // the profile's colour: the curve goes on along the pooled one
     assert_eq!(with_pooled_tone(with(profile), Some(profile), Some(pooled)).tone, extend_tone(&dark, &pooled));
     // the photo's own matrix (the profile's colour rejected): its curve as fitted
@@ -5152,7 +5158,7 @@ fn filtered_bright_holdouts_cannot_train_the_chroma_curve() {
         let x = 0.001 + 0.979 * i as f32 / 31.0;
         [x, x]
     });
-    let look = CameraLook { matrix: Mat3::IDENTITY, tone: CameraTone::new(knots).unwrap(), hue_sat: None };
+    let look = CameraLook { matrix: Mat3::IDENTITY, tone: CameraTone::new(knots).unwrap(), tone_before_wider_repair: None, hue_sat: None };
     let map = ToneMap::camera(&look.tone, 0.0, 0.0, 0.0);
     let tint = [0.88, 1.0, 1.12];
     let bright: Vec<Pair> = (0..600)

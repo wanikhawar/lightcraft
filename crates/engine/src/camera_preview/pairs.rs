@@ -695,7 +695,7 @@ fn fit_pairs_on(
             let Some((selected, original)) = fit_tone_choices(tone_fit, &pairs, extras, sensor, reference, edge_limit, colour) else { continue };
             // The look completed with `curve`: chroma fitted, highlights checked, held-out error measured.
             let complete = |curve: CameraTone| {
-                let mut look = CameraLook { matrix, tone: curve, hue_sat: hue_sat.clone() };
+                let mut look = CameraLook { matrix, tone: curve, tone_before_wider_repair: None, hue_sat: hue_sat.clone() };
                 if let Some(tone) = fit_chroma(&bright, &look) {
                     look.tone = tone;
                 }
@@ -1065,7 +1065,7 @@ fn finish_partial(
 ) -> Option<CameraLook> {
     let PartialPairs { pairs, bright, extra, chroma_holdouts, bright_tone, .. } = evidence;
     let bright_tone = *bright_tone;
-    let mut look = CameraLook { matrix, tone, hue_sat: None };
+    let mut look = CameraLook { matrix, tone, tone_before_wider_repair: None, hue_sat: None };
     if let Some(tone) = fit_chroma_excluding(bright, &look, chroma_holdouts) {
         look.tone = tone;
     }

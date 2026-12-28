@@ -408,6 +408,9 @@ pub(super) fn repair_look_with(mut look: CameraLook, select: Option<impl FnOnce(
     let (legacy, proposed) = flatten_spikes(*bounded.knots(), select.is_some());
     let tone = |knots| CameraTone::new(knots).and_then(|t| t.with_chroma(*bounded.chroma()));
     look.tone = tone(legacy).unwrap_or(bounded);
+    if select.is_some() {
+        look.tone_before_wider_repair = Some(look.tone);
+    }
     if let Some(select) = select
         && let Some(proposed) = tone(proposed).filter(|p| *p != look.tone)
         && let Some(repair) = select(&look, &proposed)

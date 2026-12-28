@@ -200,6 +200,10 @@ const FIELDS: &[(&str, usize)] = &[
     // 0 = packed RGBA8; deep renders use the exact sRGB curve and three marked words per pixel.
     // 1 = linear float bits, DEEP_U16 = display-encoded U16 samples.
     ("DEEP", 1),
+    ("CAMERA_DETAIL_N", 1),
+    ("CAMERA_DETAIL_OFF", 1),
+    ("CAMERA_DETAIL_MIN_EV", 1),
+    ("CAMERA_DETAIL_SAMPLES_PER_EV", 1),
 ];
 
 /// `(name, index)` of every field (for the WGSL constants).
@@ -517,6 +521,13 @@ pub fn finish_block(
     p.b("HAS_TEX", present.texture);
     p.b("HAS_DARK", present.dark);
     p.b("HAS_CHROMA", present.chroma);
+    if let Some(table) = &fp.camera_detail {
+        p.u("CAMERA_DETAIL_N", table.len() as u32);
+        p.u("CAMERA_DETAIL_OFF", aux.len() as u32);
+        p.f("CAMERA_DETAIL_MIN_EV", lightcraft_pipeline::camera_detail::MIN_EV);
+        p.f("CAMERA_DETAIL_SAMPLES_PER_EV", lightcraft_pipeline::camera_detail::SAMPLES_PER_EV);
+        aux.extend_from_slice(table.as_ref());
+    }
 
     let ops = &fp.ops;
     p.b("OPS_IDENTITY", ops.is_identity());

@@ -468,6 +468,9 @@ struct SmartFacts {
     /// ([`lightcraft_pipeline::SourceInfo::camera_tone_rgb`]; absent in older proxies: on luminance).
     #[serde(default)]
     camera_tone_rgb: bool,
+    /// File-local fitted tone before the wider repair. Older proxies have no evidence for the detail guard.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_fact")]
+    tone_before_wider_repair: Option<CameraTone>,
 }
 
 /// Deserialize optional curves leniently so a damaged or incompatible curve is ignored
@@ -654,6 +657,7 @@ pub(crate) fn encode_with_lens_key(img: &Rgb32f, info: Option<&SourceInfo>, lens
             proraw: i.proraw.as_deref().cloned(),
             mattes: matte_list,
             camera_tone_rgb: i.camera_tone_rgb,
+            tone_before_wider_repair: i.tone_before_wider_repair,
         };
         let facts = serde_json::to_vec(&facts).map_err(|e| e.to_string())?;
         if facts.len() > FACTS_MAX {
@@ -731,6 +735,7 @@ fn decode_proxy(bytes: &[u8], compatibility: Compatibility) -> Result<(Rgb32f, O
         lens: f.lens,
         camera_color: f.camera_color.map(Arc::new),
         camera_tone: tone,
+        tone_before_wider_repair: f.tone_before_wider_repair,
         // (missing from a preview made before version 5: a measured look can't render from it, `camera_looks::missing`)
         camera_rgb: f.camera_rgb.filter(|c| !c.deferred && c.is_usable()).map(Arc::new),
         camera_tone_rgb: f.camera_tone_rgb,
