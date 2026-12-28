@@ -72,24 +72,18 @@ impl ToneTap {
         if self.failed.load(Ordering::Relaxed) || self.written.load(Ordering::Relaxed) != self.height {
             return;
         }
-        let frame = serde_json::json!({
-            "width": self.width,
-            "height": self.height,
-            "output_view": fp.view,
-            "row_order": "top to bottom, left to right, oriented export coordinates",
-            "format": "IEEE 754 binary32 little-endian, one channel per file, no header",
-            "pipeline_path": self.path,
-            "exposure_ev": fp.ev,
-            "global_sharpening_delta_scale": fp.sharpen,
-            "planes": {
-                "pre-tone-y.f32le": "working Rec.2020 linear Y immediately before the luminance-tone operator",
-                "curve-y.f32le": "the same fitted ToneMap::apply evaluated at pre-tone Y, with the SDR near-black guard",
-                "post-tone-y.f32le": "working Rec.2020 linear Y of the RGB returned by the luminance-tone operator, before the downstream colour and encoding stages"
-            }
-        });
         let write = || -> io::Result<()> {
             let mut file = OpenOptions::new().write(true).create_new(true).open(self.directory.join("frame.json"))?;
-            writeln!(file, "{frame:#}")
+            writeln!(
+                file,
+                concat!(
+                    "{{\n  \"width\": {}, \"height\": {},\n",
+                    "  \"output_view\": {:?}, \"pipeline_path\": {:?},\n",
+                    "  \"exposure_ev\": {}, \"global_sharpening_delta_scale\": {},\n",
+                    "  \"format\": \"IEEE 754 binary32 little-endian, row-major, one channel per file, no header\"\n}}"
+                ),
+                self.width, self.height, fp.view, self.path, fp.ev, fp.sharpen
+            )
         };
         if let Err(error) = write() {
             eprintln!("[tone tap] cannot write frame receipt: {error}");
