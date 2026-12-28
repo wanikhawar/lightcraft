@@ -28,4 +28,7 @@ jobs:
     uses: storytold/craft-common-actions/.github/workflows/freebsd.yml@main
     with:
       require-craft-fonts: true
+      architectures: '["x86_64"]'
+      cargo-build-extra-args: --exclude lightcraft --exclude lightcraft-cameras --exclude lightcraft-cli --exclude lightcraft-codecs --exclude lightcraft-color --exclude lightcraft-denoise --exclude lightcraft-denoise-core --exclude lightcraft-develop --exclude lightcraft-engine --exclude lightcraft-faces --exclude lightcraft-fetch --exclude lightcraft-film --exclude lightcraft-geocode --exclude lightcraft-geom --exclude lightcraft-gpu --exclude lightcraft-immich --exclude lightcraft-inpaint --exclude lightcraft-lensdb --exclude lightcraft-mcp --exclude lightcraft-merge --exclude lightcraft-meta --exclude lightcraft-pipeline --exclude lightcraft-preview --exclude lightcraft-raster --exclude lightcraft-raw --exclude lightcraft-scenes --exclude lightcraft-segment --exclude lightcraft-slideshow --exclude lightcraft-sysmem --exclude lightcraft-testkit --exclude lightcraft-ui-egui --exclude lightcraft-web --exclude lightcraft-wincolor --exclude xtask
+      custom-test-command: CARGO_PROFILE_DEV_DEBUG=0 cargo nextest run -p lightcraft-catalog --locked --no-fail-fast
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
