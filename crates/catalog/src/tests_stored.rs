@@ -12,7 +12,7 @@ use crate::*;
 
 /// Settings with nothing stated, as every saved library reads them: every value its default,
 /// on the first rendering process (a missing process never means "the default one").
-fn base() -> DevelopSettings {
+pub(crate) fn base() -> DevelopSettings {
     serde_json::from_str("{}").unwrap()
 }
 
@@ -32,7 +32,7 @@ fn plain(id: u64) -> Photo {
 
 // ---- fixtures (also used, as they are, to write `fixtures/v<N>-catalog.*` with the build of format N)
 
-fn edited(d: impl FnOnce(&mut DevelopSettings)) -> Arc<DevelopSettings> {
+pub(crate) fn edited(d: impl FnOnce(&mut DevelopSettings)) -> Arc<DevelopSettings> {
     let mut s = base();
     d(&mut s);
     Arc::new(s)
@@ -40,7 +40,7 @@ fn edited(d: impl FnOnce(&mut DevelopSettings)) -> Arc<DevelopSettings> {
 
 /// Settings with lists, choices and optional values: masks of several kinds, curve points,
 /// guides, an Upright transform, a locked crop aspect, spots, red eye, point colours.
-fn rich() -> DevelopSettings {
+pub(crate) fn rich() -> DevelopSettings {
     use lightcraft_develop::{Mask, MaskComponent, MaskOp, MaskShape, PointColor, RedEye, SegMask, Spot};
     use lightcraft_geom::{Homography, Point};
     let at = |x: f64, y: f64| Point { x, y };
@@ -210,7 +210,7 @@ fn kelvin_ops() -> Vec<Op> {
 
 /// The changes a fixture's log holds: [`later_ops`], from format 7 on [`kelvin_ops`], from format 8 on a move of the
 /// History cursor, from format 9 on a preview-only recheck, from format 36 on a dated deletion and from
-/// format 37 on a photo described by a header probe and from format 38 on a masked Color Mixer edit.
+/// format 37 on a photo described by a header probe. Format 38 adds a mask's Curve and format 40 adds its Color Mixer.
 fn fixture_ops(version: u32) -> Vec<Op> {
     let mut ops = later_ops();
     if version >= 7 {
@@ -241,7 +241,7 @@ fn fixture_ops(version: u32) -> Vec<Op> {
         photo.header_probe_source = Some(Box::new(HeaderProbeSource { path, modified: std::time::Duration::new(1_602_650_000, 123_456_789) }));
         ops.push(Op::AddPhoto { photo: Box::new(photo) });
     }
-    if version >= crate::journal::MASK_MIXER_FORMAT_VERSION {
+    if version >= crate::journal::MASK_CURVE_FORMAT_VERSION {
         use lightcraft_develop::{Mask, MaskComponent, MaskOp, MaskShape};
         use lightcraft_geom::Point;
 
@@ -249,10 +249,20 @@ fn fixture_ops(version: u32) -> Vec<Op> {
             let shape = MaskShape::Linear { start: Point::new(0.5, 0.0), end: Point::new(0.5, 0.4) };
             let component = MaskComponent { name: None, op: MaskOp::Add, invert: false, shape };
             let mut mask = Mask { id: 1, components: vec![component], ..Default::default() };
-            mask.mixer.orange.sat = 40.0;
+            mask.curve.master = vec![Point::new(0.0, 0.1), Point::new(0.5, 0.6), Point::new(1.0, 1.0)];
             d.masks.push(mask);
         });
-        ops.push(Op::SetDevelop { id: PhotoId(10), settings, label: "Mask Color Mixer".into(), edited: Some("2026-10-11T10:30:00".into()) });
+        ops.push(Op::SetDevelop { id: PhotoId(10), settings: settings.clone(), label: "Curve".into(), edited: Some("2026-10-11T10:30:00".into()) });
+        if version >= crate::journal::MASK_MIXER_FORMAT_VERSION {
+            let mut mixed = settings;
+            Arc::make_mut(&mut mixed).masks[0].mixer.orange.sat = 40.0;
+            ops.push(Op::SetDevelop {
+                id: PhotoId(10),
+                settings: mixed,
+                label: "Mask Color Mixer".into(),
+                edited: Some("2026-10-11T11:30:00".into()),
+            });
+        }
     }
     ops
 }
