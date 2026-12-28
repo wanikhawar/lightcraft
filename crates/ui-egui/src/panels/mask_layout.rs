@@ -43,7 +43,10 @@ pub(super) const CURVE_GROUP: &str = "maskCurve";
 /// The group of the mask's Point Color, after the sliders' groups; closed at first.
 pub(super) const POINT_COLOR_GROUP: &str = "maskPointColor";
 
-/// The groups of sliders, each open one with its sliders, with the Curve after Light, then Color Mixer and Point Color.
+/// The Color Grading group, after Point Color.
+pub(super) const GRADING_GROUP: &str = "maskGrading";
+
+/// Draw each adjustment group, with Curve after Light, then Color Mixer, Point Color and Color Grading after the sliders.
 pub(super) fn groups(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, m: &Mask) {
     for group in GROUPS {
         let changed = group_specs(group).any(|s| local_get(&m.adjust, s.id).abs() > f64::EPSILON);
@@ -69,6 +72,9 @@ pub(super) fn groups(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId,
     } else if app.ui.tool == "maskPointColor" {
         // the eyedropper only lives while its block is shown
         app.ui.tool.clear();
+    }
+    if group_header(app, ui, m, (GRADING_GROUP, "Color Grading", "grading"), !m.grading.is_default(), false) {
+        super::super::edit::mask_grading(app, ui, photo, m);
     }
 }
 

@@ -42,6 +42,7 @@ const FIELDS: &[(&str, usize)] = &[
     ("MSTAGE_OFF", 1),
     ("MGRADE", 1),
     ("MGRADE_OFF", 1),
+    ("MASK_GRADE_OFF", 1),
     ("RGB_TONE", 1),
     // process V41's Vibrance before the tone map (0 = off)
     ("VSTAGE", 1),
@@ -389,6 +390,37 @@ fn append_mask_colors(aux: &mut Vec<f32>, masks: usize, points: &[&[PointK]], mi
     Some((has_points, mixer_offset))
 }
 
+fn append_grade(aux: &mut Vec<f32>, g: &lightcraft_pipeline::grading_stage::GradingStage) {
+    aux.extend_from_slice(&g.lum);
+    for w in &g.wheels {
+        aux.extend_from_slice(&w.tint);
+        aux.extend(w.damping.iter().flatten());
+        aux.extend_from_slice(&w.profile);
+    }
+}
+
+/// One offset per evaluated mask, then each active grade's wheel count and shared grading tables.
+fn mask_grade_table(aux: &mut Vec<f32>, fp: &FinishParams, mask_count: usize) -> Option<u32> {
+    let mut head = None;
+    for i in 0..mask_count {
+        let Some(g) = fp.mask_grade(i) else { continue };
+        let start = *head.get_or_insert_with(|| {
+            let start = aux.len();
+            aux.resize(start + mask_count, 0.0);
+            start
+        });
+        let off = aux.len();
+        if off > 1 << f32::MANTISSA_DIGITS {
+            fail(FailKind::Fatal, "mask grading tables exceed the GPU offset range".into());
+            return None;
+        }
+        aux[start + i] = off as f32;
+        aux.push(g.wheels.len() as f32);
+        append_grade(aux, g);
+    }
+    Some(head.map_or(0, |off| off as u32))
+}
+
 /// The masks of a render as [`finish_block`] packs them, each list in the order the masks are evaluated: their local
 /// adjustments' terms, their Point Color samples and their local Curves
 /// ([`lightcraft_pipeline::finish::local_curve_luts`]).
@@ -440,8 +472,8 @@ fn haze_fields(p: &mut Block, aux: &mut Vec<f32>, fp: &FinishParams, haze: Optio
 }
 
 /// The `finish` kernel's parameter block and auxiliary table (tone LUT | chroma curve | sRGB LUT | curve LUTs |
-/// mask terms | mask Point Color | mask HSL mixers | mask local-Curve slots and tables | light operator tables |
-/// ProRAW tone tables | LUT profile | haze compensation) for `fp` with `masks`. The crystal
+/// mask terms | mask Point Color | mask HSL mixers | mask grading offsets and tables | mask local-Curve slots and
+/// tables | light operator tables | ProRAW tone tables | LUT profile | haze compensation) for `fp` with `masks`. The crystal
 /// grain's tables go after `aux` in the kernel's buffer ([`crate::render`] copies them there).
 ///
 /// A curve or local-Curve table whose length is not [`CURVE_N`] fails the render ([`FailKind::Fatal`]) and returns an
@@ -491,12 +523,7 @@ pub fn finish_block(
     let mgrade_off = aux.len();
     let mgrade = fp.ops.measured_grading.as_ref();
     if let Some(g) = mgrade {
-        aux.extend_from_slice(&g.lum);
-        for w in &g.wheels {
-            aux.extend_from_slice(&w.tint);
-            aux.extend(w.damping.iter().flatten());
-            aux.extend_from_slice(&w.profile);
-        }
+        append_grade(&mut aux, g);
     }
     let mask_off = aux.len();
     for m in masks {
@@ -505,6 +532,9 @@ pub fn finish_block(
     // the masks' own Point Color: one sample count per mask, then every mask's samples in mask order
     let mpc_off = aux.len();
     let Some((has_mpc, mask_mix_off)) = append_mask_colors(&mut aux, masks.len(), mask_points, &fp.mask_mixers) else {
+        return (Vec::new(), aux);
+    };
+    let Some(mask_grade_off) = mask_grade_table(&mut aux, fp, masks.len()) else {
         return (Vec::new(), aux);
     };
     // the masks' local Curves: three slots per mask (red, green, blue), then the tables they name
@@ -582,6 +612,7 @@ pub fn finish_block(
     // 0: off, else 1 + the number of wheels with a tint
     p.u("MGRADE", mgrade.map_or(0, |g| 1 + g.wheels.len() as u32));
     p.u("MGRADE_OFF", mgrade_off as u32);
+    p.u("MASK_GRADE_OFF", mask_grade_off);
     p.b("RGB_TONE", fp.rgb_tone);
     if let Some(v) = &fp.vibrance {
         p.f("VSTAGE", v.amount);

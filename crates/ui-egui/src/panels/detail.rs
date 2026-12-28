@@ -1990,10 +1990,14 @@ pub(crate) fn overlay_shown(app: &LightcraftApp, m: &lightcraft_develop::Mask) -
     app.ui.mask_overlay || !mask_has_settings(m)
 }
 
-/// Whether mask `m` changes the photo through its own sliders, Curve, Color Mixer or Point Color.
-/// Its shape, including Refine Edges, is what the overlay shows.
+/// Whether the mask has adjustments, a nonlinear Curve, Color Mixer, Point Color samples or a color grade.
+/// The mask's shape and Refine Edges belong to the overlay.
 pub(crate) fn mask_has_settings(m: &lightcraft_develop::Mask) -> bool {
-    m.adjust != lightcraft_develop::LocalAdjustments::default() || !m.curve.is_identity() || !m.mixer.is_neutral() || !m.point_colors.is_empty()
+    m.adjust != lightcraft_develop::LocalAdjustments::default()
+        || !m.curve.is_identity()
+        || !m.mixer.is_neutral()
+        || !m.point_colors.is_empty()
+        || !m.grading.is_default()
 }
 
 /// Whether a mask is being shaped on the photo right now: a handle or the gradient dragged, a brush

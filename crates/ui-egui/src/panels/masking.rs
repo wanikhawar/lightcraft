@@ -661,7 +661,7 @@ fn mask_action(ui: &mut egui::Ui, id: &str, icon: Icon, size: egui::Vec2, active
     response
 }
 
-/// The selected mask's adjustments: Effect, Amount, the groups of sliders, Curve, Color Mixer, Point Color and Lens Blur.
+/// The selected mask's adjustments: Effect, Amount, the groups of sliders, Curve, Color Mixer, Point Color, Color Grading and Lens Blur.
 fn adjustments(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, m: &lightcraft_develop::Mask) {
     divider(ui);
     super::mask_effects::effect_row(app, ui, m);
@@ -691,7 +691,8 @@ pub(crate) fn open_all_mask_groups(app: &mut LightcraftApp) {
 
 /// Whether `id` is a foldable group in [`crate::state::UiState::mask_open_groups`].
 pub(crate) fn is_mask_group(id: &str) -> bool {
-    matches!(id, layout::CURVE_GROUP | layout::POINT_COLOR_GROUP | mixer::GROUP) || layout::GROUPS.iter().any(|group| group.id == id)
+    matches!(id, layout::CURVE_GROUP | layout::POINT_COLOR_GROUP | layout::GRADING_GROUP | mixer::GROUP)
+        || layout::GROUPS.iter().any(|group| group.id == id)
 }
 
 /// LightCraft's shortcut gate lets a focused develop slider keep only its arrow keys; the framework may put
@@ -758,9 +759,9 @@ fn mask_local_row_height(ui: &egui::Ui, spec: &ControlSpec, current: f64) -> f32
     height
 }
 
-/// Only the selected mask's eighteen local adjustments, Amount and Refine use this binding.
+/// Sliders on the selected mask use this binding.
 /// Scalar keys belong to the SDK's real composite row; no app key handler or hover proxy routes them.
-fn mask_local_scalar(app: &mut LightcraftApp, ui: &mut egui::Ui, target: (PhotoId, u32), spec: &ControlSpec, current: f64) {
+pub(super) fn mask_local_scalar(app: &mut LightcraftApp, ui: &mut egui::Ui, target: (PhotoId, u32), spec: &ControlSpec, current: f64) {
     use craft::behavior::EditEvent;
     use craft::ui::contract::{Props as _, Show as _};
     use craft::ui::runtime::env::{WheelScope, with_env};
@@ -775,9 +776,23 @@ fn mask_local_scalar(app: &mut LightcraftApp, ui: &mut egui::Ui, target: (PhotoI
         enabled: bool,
         editing: bool,
     }
-    fn set(app: &mut LightcraftApp, spec: &ControlSpec, value: f64) -> Result<serde_json::Value, String> {
-        if spec.id == "refine" { app.run("mask.refine", json!({"value":value})) } else { app.run("mask.adjust", json!({"values":{spec.id:value}})) }
-    }
+    let set = |app: &mut LightcraftApp, value: f64| match spec.id {
+        "refine" => app.run("mask.refine", json!({"id": target.1, "value": value})),
+        id if spec.section == Section::Grading => app.run("mask.grading.set", json!({"id": target.1, "values": {id: value}})),
+        id => app.run("mask.adjust", json!({"id": target.1, "values": {id: value}})),
+    };
+    let actual = |app: &LightcraftApp| -> Option<f64> {
+        let settings = app.session.develop_of(target.0)?;
+        let mask = settings.masks.iter().find(|mask| mask.id == target.1)?;
+        match spec.id {
+            "refine" => Some(mask.refine),
+            id if spec.section == Section::Grading => {
+                let local = lightcraft_develop::DevelopSettings { grading: mask.grading, ..Default::default() };
+                lightcraft_develop::controls::get(&local, id)
+            }
+            id => Some(local_get(&mask.adjust, id)),
+        }
+    };
     let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
     // A structural action earlier in this parent may have retired its cloned mask. Never bind it to a replacement.
     if !real || app.session.active() != Some(target.0) || app.session.active_mask != Some(target.1) {
@@ -870,7 +885,7 @@ fn mask_local_scalar(app: &mut LightcraftApp, ui: &mut egui::Ui, target: (PhotoI
                     }
                 }
                 EditEvent::Update { value, .. } if visit.editing && value.is_finite() => {
-                    let _ = set(app, spec, *value);
+                    let _ = set(app, *value);
                 }
                 EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } if after.is_finite() && !visit.editing => {
                     // Typed commits and a step of the editor can arrive together (the pending text, then its
@@ -878,15 +893,8 @@ fn mask_local_scalar(app: &mut LightcraftApp, ui: &mut egui::Ui, target: (PhotoI
                     pending = Some(*after);
                 }
                 EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } if after.is_finite() => {
-                    let actual = app.session.develop_of(target.0).and_then(|settings| {
-                        settings
-                            .masks
-                            .iter()
-                            .find(|mask| mask.id == target.1)
-                            .map(|mask| if spec.id == "refine" { mask.refine } else { local_get(&mask.adjust, spec.id) })
-                    });
-                    if actual.is_some_and(|value| (value - *after).abs() > 1e-12) {
-                        let _ = set(app, spec, *after);
+                    if actual(app).is_some_and(|value| (value - *after).abs() > 1e-12) {
+                        let _ = set(app, *after);
                     }
                     let _ = app.run("develop.endInteraction", json!({}));
                     app.ui.dragging_control = None;
@@ -900,17 +908,10 @@ fn mask_local_scalar(app: &mut LightcraftApp, ui: &mut egui::Ui, target: (PhotoI
                 _ => {}
             }
         }
-        if let Some(after) = pending {
-            let actual = app.session.develop_of(target.0).and_then(|settings| {
-                settings
-                    .masks
-                    .iter()
-                    .find(|mask| mask.id == target.1)
-                    .map(|mask| if spec.id == "refine" { mask.refine } else { local_get(&mask.adjust, spec.id) })
-            });
-            if actual.is_some_and(|value| (value - after).abs() > 1e-12) {
-                let _ = set(app, spec, after);
-            }
+        if let Some(after) = pending
+            && actual(app).is_some_and(|value| (value - after).abs() > 1e-12)
+        {
+            let _ = set(app, after);
         }
     }
     visit.revision = app.session.catalog.revision;

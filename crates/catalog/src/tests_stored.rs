@@ -209,8 +209,9 @@ fn kelvin_ops() -> Vec<Op> {
 }
 
 /// The changes a fixture's log holds: [`later_ops`], from format 7 on [`kelvin_ops`], from format 8 on a move of the
-/// History cursor, from format 9 on a preview-only recheck, from format 36 on a dated deletion and from
-/// format 37 on a photo described by a header probe. Format 38 adds a mask's Curve and format 40 adds its Color Mixer.
+/// History cursor, from format 9 on a preview-only recheck, from format 36 on a dated deletion, from
+/// format 37 on a photo described by a header probe, from format 38 on a mask's Curve, and from
+/// format 39 on a mask's Color Grading and from format 40 on its Color Mixer.
 fn fixture_ops(version: u32) -> Vec<Op> {
     let mut ops = later_ops();
     if version >= 7 {
@@ -241,6 +242,7 @@ fn fixture_ops(version: u32) -> Vec<Op> {
         photo.header_probe_source = Some(Box::new(HeaderProbeSource { path, modified: std::time::Duration::new(1_602_650_000, 123_456_789) }));
         ops.push(Op::AddPhoto { photo: Box::new(photo) });
     }
+    let mut mixer_edit = None;
     if version >= crate::journal::MASK_CURVE_FORMAT_VERSION {
         use lightcraft_develop::{Mask, MaskComponent, MaskOp, MaskShape};
         use lightcraft_geom::Point;
@@ -256,7 +258,7 @@ fn fixture_ops(version: u32) -> Vec<Op> {
         if version >= crate::journal::MASK_MIXER_FORMAT_VERSION {
             let mut mixed = settings;
             Arc::make_mut(&mut mixed).masks[0].mixer.orange.sat = 40.0;
-            ops.push(Op::SetDevelop {
+            mixer_edit = Some(Op::SetDevelop {
                 id: PhotoId(10),
                 settings: mixed,
                 label: "Mask Color Mixer".into(),
@@ -264,6 +266,17 @@ fn fixture_ops(version: u32) -> Vec<Op> {
             });
         }
     }
+    if version >= crate::journal::MASK_GRADING_FORMAT_VERSION {
+        let settings = edited(|s| {
+            let mut mask = lightcraft_develop::Mask { id: 1, ..Default::default() };
+            mask.grading.shadows.hue = 205.0;
+            mask.grading.shadows.sat = 40.0;
+            mask.set_section_enabled("grading", false);
+            s.masks.push(mask);
+        });
+        ops.push(Op::SetDevelop { id: PhotoId(9), settings, label: "Mask Color Grading".into(), edited: Some("2026-10-11T11:00:00".into()) });
+    }
+    ops.extend(mixer_edit);
     ops
 }
 
