@@ -1889,7 +1889,16 @@ fn build_smart_once(
     let mut mismatch = false;
     let mut differs = false;
     let prepared = (!newer_target && (!valid || stale)).then(|| {
-        let original = source.clone().and_then(original_only).ok_or_else(|| ORIGINAL_UNAVAILABLE.to_string()).and_then(|s| load_original(s, hash));
+        let original = source
+            .clone()
+            .and_then(original_only)
+            .filter(|source| {
+                // Opening a library must leave cloud placeholders alone. An explicit build can read them.
+                !refresh_only
+                    || !matches!(source, crate::media::SourceRef::File { path, .. } if crate::cloud_files::path_is_placeholder(Path::new(path)))
+            })
+            .ok_or_else(|| ORIGINAL_UNAVAILABLE.to_string())
+            .and_then(|s| load_original(s, hash));
         unavailable = original.is_err();
         differs = original.as_ref().is_err_and(|e| e == ORIGINAL_DIFFERS);
         original.and_then(|src| {
