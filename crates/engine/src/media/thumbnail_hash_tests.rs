@@ -921,8 +921,14 @@ fn a_kept_embedded_thumbnail_is_shown_without_asking_whether_the_original_is_onl
     raw.develop = Arc::new(raw.camera_defaults());
     s.catalog.apply(Op::AddPhoto { photo: Box::new(raw) }).unwrap();
     let job = s.thumb_job(PhotoId(1), 256).unwrap();
-    let (cache, key) = job.cache.clone().unwrap();
-    cache.put(super::quick::embedded_thumb_key(key), Arc::new(Rgba8 { width: 4, height: 2, data: vec![[1, 2, 3, 255]; 8] }));
+    let (cache, developed_key) = job.cache.clone().unwrap();
+    let photo = s.catalog.photo(PhotoId(1)).unwrap();
+    let mut old = Hasher128::new();
+    old.str(&content_key(photo)).u64(photo.develop.hash64()).u64(256).u64(RENDER_CACHE_VERSION);
+    super::settings_hash::with_process(&mut old, &photo.develop).u64(crate::camera_profiles::cache_key());
+    let old = old.finish();
+    assert_ne!(developed_key, old, "developed RAW thumbnails still invalidate");
+    cache.put(super::quick::embedded_thumb_key(old), Arc::new(Rgba8 { width: 4, height: 2, data: vec![[1, 2, 3, 255]; 8] }));
     assert!(s.quick_thumb_job(&job).unwrap().run().rendered.is_ok());
     assert_eq!(ASKED.load(SeqCst), 0, "the file was not looked at");
 }

@@ -70,11 +70,13 @@ pub struct RenderJob {
     pub source_edge: Option<usize>,
 }
 
-/// The original's keys while this job's keys are salted for an offline Smart Preview; read first, never written.
+/// Cache keys for pixels from the original rather than from a Smart Preview.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OriginalKeys {
     pub cache: Option<Hash128>,
     pub view: Option<Hash128>,
+    /// The embedded JPEG thumbnail key before developed-only invalidation.
+    pub embedded_thumb: Option<Hash128>,
 }
 
 /// Whether the file at a path is online only ([`crate::cloud_files::path_is_placeholder`]).

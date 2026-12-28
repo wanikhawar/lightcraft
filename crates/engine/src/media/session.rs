@@ -241,10 +241,12 @@ impl crate::Session {
             ^ decoder.rotate_left(43)
             ^ smart_wb.rotate_left(47)
             ^ profiles_on_screen(&p);
-        let thumb_key = |b: usize| {
+        let thumb_key = |b: usize, developed: bool| {
             let mut k = Hasher128::new();
             k.str(&content_key).u64(settings_hash).u64(b as u64).u64(RENDER_CACHE_VERSION);
-            salt_camera_tone(&mut k, &p);
+            if developed {
+                salt_camera_tone(&mut k, &p);
+            }
             with_process(&mut k, &settings).u64(crate::camera_profiles::cache_key());
             // (only a render that uses a denoised picture has it in its key, so every other thumbnail stays valid)
             if salt != 0 {
@@ -261,8 +263,12 @@ impl crate::Session {
             }
             k.finish()
         };
-        let cache = thumb_bucket.map(|b| (self.media.rendered.clone(), Self::with_smart_wb(thumb_key(b), smart_wb)));
-        let original_keys = OriginalKeys { cache: thumb_bucket.filter(|_| smart_wb != 0).map(thumb_key), view: None };
+        let cache = thumb_bucket.map(|b| (self.media.rendered.clone(), Self::with_smart_wb(thumb_key(b, true), smart_wb)));
+        let original_keys = OriginalKeys {
+            cache: thumb_bucket.filter(|_| smart_wb != 0).map(|b| thumb_key(b, true)),
+            view: None,
+            embedded_thumb: thumb_bucket.filter(|_| p.develops_raw()).map(|b| embedded_thumb_key(thumb_key(b, false))),
+        };
         // an online-only original is never read for a thumbnail: that would download it, and a grid scrolled through
         // a synced library would download it photo by photo (Build Previews still renders it). Whether it is one is
         // asked where the job runs, whatever source the job holds. What Build Previews kept, the largest size, may
@@ -271,7 +277,7 @@ impl crate::Session {
             let largest = THUMB_SIZES[THUMB_SIZES.len() - 1];
             super::render::CacheOnly {
                 check: self.media.online_only,
-                larger: (b < largest).then(|| Self::with_smart_wb(thumb_key(largest), smart_wb)),
+                larger: (b < largest).then(|| Self::with_smart_wb(thumb_key(largest, true), smart_wb)),
             }
         });
         Some(RenderJob {
@@ -412,7 +418,7 @@ impl crate::Session {
             if denoise_salt == 0 { ck } else { Hasher128::new().u64(ck.0 as u64).u64((ck.0 >> 64) as u64).str("denoise").u64(denoise_salt).finish() }
         };
         let ck = denoised(Self::with_smart_wb(base, smart_wb));
-        let original_keys = OriginalKeys { cache: (smart_wb != 0).then(|| denoised(base)), view: None };
+        let original_keys = OriginalKeys { cache: (smart_wb != 0).then(|| denoised(base)), ..Default::default() };
         Some(RenderJob {
             request_id: 0,
             cache_generation: self.media.rendered.generation(),
@@ -486,7 +492,7 @@ impl crate::Session {
         );
         let smart_wb = self.source_wb_key(&p, Some(&source));
         let ck = Self::with_smart_wb(base, smart_wb);
-        let original_keys = OriginalKeys { cache: (smart_wb != 0).then_some(base), view: None };
+        let original_keys = OriginalKeys { cache: (smart_wb != 0).then_some(base), ..Default::default() };
         // (a raw's embedded preview has no correction: a corrected tile is rendered)
         let preview_cut = if ai_defringe.is_some() { None } else { self.face_preview_cut(&p, rect, edge, needed as usize) };
         Some(RenderJob {
@@ -837,7 +843,10 @@ impl crate::Session {
             embedded: Some((path, l, edge)),
             // the camera JPEG is this thumbnail (an unedited raw): kept with the rendered ones, under
             // a key of its own, so the folder's next visit reads it from the thumbnail cache
-            embedded_cache: job.cache.as_ref().map(|(c, k)| (c.clone(), embedded_thumb_key(job.original_keys.cache.unwrap_or(*k)), c.generation())),
+            embedded_cache: job.cache.as_ref().map(|(c, k)| {
+                let key = job.original_keys.embedded_thumb.unwrap_or_else(|| embedded_thumb_key(job.original_keys.cache.unwrap_or(*k)));
+                (c.clone(), key, c.generation())
+            }),
             embedded_on_disk: true,
             minimum_embedded_edge: None,
             small: Some(Box::new(job.clone())),
