@@ -1563,7 +1563,13 @@ impl UiState {
     /// Carry the runtime crop aspect state across `ui.set`. The last picked name goes with the remembered ratio.
     pub(crate) fn keep_crop_aspect_state(&mut self, now: &Self) {
         self.crop_aspect_picked = now.crop_aspect_picked.clone();
-        if self.crop_default_aspect == now.crop_default_aspect {
+        let pair = |value: &Option<serde_json::Value>| {
+            let [width, height] = value.as_ref()?.as_array()?.as_slice() else { return None };
+            width.as_f64().zip(height.as_f64())
+        };
+        let same_aspect = self.crop_default_aspect == now.crop_default_aspect
+            || pair(&self.crop_default_aspect).is_some_and(|ratio| Some(ratio) == pair(&now.crop_default_aspect));
+        if same_aspect {
             self.crop_reset_photos.clone_from(&now.crop_reset_photos);
             self.pending_crop_reset = now.pending_crop_reset;
             self.crop_aspect_picked_last = now.crop_aspect_picked_last.clone();
