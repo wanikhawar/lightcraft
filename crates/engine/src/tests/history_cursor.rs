@@ -309,6 +309,68 @@ fn a_batch_that_names_a_photo_twice_records_the_look_that_was_written() {
 }
 
 #[test]
+fn export_boundaries_outlive_the_visible_history_while_the_steps_are_reachable() {
+    use lightcraft_catalog::{Catalog, HISTORY_LIMIT};
+
+    let mut s = Session::with_demo();
+    let id = s.active().unwrap();
+    let edit = |s: &mut Session, value| {
+        s.execute("develop.set", &json!({"control": "light.exposure", "value": value})).unwrap();
+        s.prepare_history_export(id).unwrap()
+    };
+    let first_look = edit(&mut s, 1);
+    let pending = edit(&mut s, 2);
+    // The later edit's export finishes first, so publication order differs from serial order.
+    s.record_history_exports(vec![pending.clone()]).unwrap();
+    s.record_history_exports(vec![first_look]).unwrap();
+    let initial = &s.catalog.photo(id).unwrap().history_exports;
+    let (second, first) = (initial[0], initial[1]);
+    for n in 0..HISTORY_LIMIT - 2 {
+        let look = edit(&mut s, if n.is_multiple_of(2) { 1 } else { 2 });
+        s.record_history_exports(vec![look]).unwrap();
+    }
+    let before = s.catalog.to_snapshot();
+    let _ = s.drain_log();
+    let last = edit(&mut s, 1);
+    s.record_history_exports(vec![last]).unwrap();
+
+    let boundaries = s.catalog.photo(id).unwrap().history_exports.clone();
+    assert!(boundaries.starts_with(&[second, first]), "Undo and the pending export protect the oldest boundaries");
+    let log: String = s.drain_log().iter().map(Catalog::op_to_log_line).collect();
+    let mut replayed = Catalog::from_snapshot(&before).unwrap();
+    replayed.replay(&log).unwrap();
+    assert_eq!(replayed.photo(id).unwrap().history_exports, boundaries);
+    let reloaded = Catalog::from_snapshot(&s.catalog.to_snapshot()).unwrap();
+    assert_eq!(reloaded.photo(id).unwrap().history_exports, boundaries);
+    let includes_first_step =
+        |s: &Session| s.catalog.photo(id).unwrap().history.iter().any(|step| step.control.as_ref().is_some_and(|control| control.serial == first));
+    assert!(!includes_first_step(&s));
+    s.undo_step().unwrap();
+    s.undo_step().unwrap();
+
+    let current = s.prepare_history_export(id).unwrap();
+    s.record_history_exports(vec![current]).unwrap();
+    assert_eq!(s.catalog.photo(id).unwrap().history_exports, boundaries, "redo still needs the newer boundaries");
+    s.execute("history.compress", &json!({})).unwrap();
+    assert!(includes_first_step(&s), "the restored exported step still protects its look");
+    s.redo_step().unwrap();
+    s.redo_step().unwrap();
+
+    s.undo.clear();
+    let current = s.prepare_history_export(id).unwrap();
+    s.record_history_exports(vec![current]).unwrap();
+    let remaining = &s.catalog.photo(id).unwrap().history_exports;
+    assert!(!remaining.contains(&first), "the first look is no longer reachable");
+    assert!(remaining.contains(&second), "the pending export still protects the second look");
+    drop(pending);
+    let next = edit(&mut s, 2);
+    s.record_history_exports(vec![next]).unwrap();
+    let remaining = &s.catalog.photo(id).unwrap().history_exports;
+    assert!(remaining.len() <= HISTORY_LIMIT);
+    assert!(!remaining.contains(&second), "the expired boundary is eligible for eviction");
+}
+
+#[test]
 fn compression_preserves_the_current_step_and_every_later_snapshot_across_replay() {
     let (mut s, _) = three_edits();
     let id = s.active().unwrap();
