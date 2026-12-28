@@ -156,6 +156,8 @@ Rename Photos and Move to Folder refuse a move if a different file would hide th
 prevent a sidecar from following it (issue #4718). This also protects a second sidecar that the current
 naming preference does not read. Choose a different name or folder to keep both files. If two selected
 photos need the same sidecar name, give them distinct names or move them to separate folders.
+If a sidecar blocks Undo or Redo, move the named destination sidecar to a safe place outside the folder
+without replacing any file, then retry.
 
 An identical packet can stay in place. Undo and Redo also leave both packets in place when reversing
 a copy of a stem sidecar that another photo still shares. A photo leaving in the same batch does not count.

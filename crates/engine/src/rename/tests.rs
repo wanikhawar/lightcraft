@@ -1815,7 +1815,7 @@ fn a_packet_appearing_during_the_move_rolls_the_photo_back() {
     let fs = FakeFs::new(false, &[("/a.jpg", "image"), ("/a.xmp", "original")]);
     fs.appear_after_rename.replace(Some(("/b.xmp".into(), b"other".to_vec())));
     let moves = [("/a.jpg".into(), "/b.jpg".into())];
-    let error = move_all_guarded(&fs, &moves, &StemShares::new(), &HashMap::new(), OccupiedPackets::Refuse(SidecarNaming::Stem)).unwrap_err();
+    let error = move_all_guarded(&fs, &moves, &StemShares::new(), None, OccupiedPackets::Refuse(SidecarNaming::Stem)).unwrap_err();
     assert!(error.message.contains("b.xmp"));
     assert_eq!(fs.listing(), [("/a.jpg".into(), "image".into()), ("/a.xmp".into(), "original".into()), ("/b.xmp".into(), "other".into())]);
 }
@@ -1833,6 +1833,35 @@ fn a_higher_priority_sidecar_cannot_hide_the_moved_packet() {
         assert_eq!(files_under(&root), before);
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[test]
+fn a_jpeg_leaving_its_raw_checks_who_reads_the_destination_stem_packet() {
+    use lightcraft_catalog::MediaKind::{Image, Raw};
+    let (root, mut s) = generated_library(
+        "jpeg-leaves-raw",
+        &[
+            ("a.jpg", "jpeg", Some(Image)),
+            ("a.cr3", "raw", Some(Raw)),
+            ("a.xmp", "raw edits", None),
+            ("a.jpg.xmp", "jpeg edits", None),
+            ("b.xmp", "other edits", None),
+            ("c.cr3", "other raw", Some(Raw)),
+            ("c.xmp", "other raw edits", None),
+        ],
+    );
+    s.xmp.naming = SidecarNaming::Stem;
+    let before = files_under(&root);
+    s.execute("library.select", &serde_json::json!({"ids":[1],"active":1})).unwrap();
+    let error = s.execute("photo.rename", &serde_json::json!({"ids":[1],"template":"b"})).unwrap_err();
+    assert!(error.to_string().contains("b.xmp"), "{error}");
+    assert_eq!(files_under(&root), before);
+
+    rename_one(&mut s, 1, "c");
+    assert_eq!(std::fs::read(root.join("c.jpg.xmp")).unwrap(), b"jpeg edits");
+    assert_eq!(std::fs::read(root.join("c.xmp")).unwrap(), b"other raw edits");
+    assert_eq!(std::fs::read(root.join("a.xmp")).unwrap(), b"raw edits");
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1913,6 +1942,25 @@ fn a_full_name_packet_waits_for_a_departing_stem_packet() {
 }
 
 #[test]
+fn an_unused_full_name_does_not_make_a_batch_wait_for_itself() {
+    use lightcraft_catalog::MediaKind::{Image, Raw};
+    let (root, mut s) = generated_library(
+        "unused-full-name-departure",
+        &[("a.jpg", "A", Some(Image)), ("b.jpg.dng", "B", Some(Raw)), ("a.xmp", "A edits", None), ("b.jpg.xmp", "B edits", None)],
+    );
+    s.xmp.naming = SidecarNaming::Stem;
+    let before = files_under(&root);
+    let path = |name: &str| Some(root.join(name).to_string_lossy().into_owned());
+    let plan = |id, from: &str, to: &str| RenamePlan { id, from: from.into(), to: to.into(), from_path: path(from), to_path: path(to) };
+    s.apply_rename_with(&RealFs, &[plan(1, "a.jpg", "b.jpg"), plan(2, "b.jpg.dng", "a.dng")]).unwrap();
+    assert_eq!(std::fs::read(root.join("b.xmp")).unwrap(), b"A edits");
+    assert_eq!(std::fs::read(root.join("a.xmp")).unwrap(), b"B edits");
+    s.execute("edit.undo", &serde_json::json!({})).unwrap();
+    assert_eq!(files_under(&root), before);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn an_identical_packet_must_wait_for_its_departing_owner() {
     use lightcraft_catalog::MediaKind::{Image, Raw};
     let (root, mut s) = generated_library(
@@ -1969,6 +2017,7 @@ fn undo_refuses_to_leave_the_packet_beside_a_stray_one() {
     let before = files_under(&root);
     let error = s.execute("edit.undo", &serde_json::json!({})).unwrap_err().to_string();
     assert!(error.contains("a.xmp"), "{error}");
+    assert!(error.contains("safe place") && error.contains("retry Undo or Redo"), "{error}");
     assert_eq!(files_under(&root), before);
     assert_eq!(s.catalog.photo(PhotoId(1)).unwrap().file_name, "b.tif");
     std::fs::remove_dir(root.join("b.jpg")).unwrap();
@@ -1976,6 +2025,21 @@ fn undo_refuses_to_leave_the_packet_beside_a_stray_one() {
     s.execute("edit.undo", &serde_json::json!({})).unwrap();
     assert_eq!(files_under(&root), original);
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn undo_does_not_count_a_sibling_with_a_preferred_full_name_packet() {
+    use lightcraft_catalog::MediaKind::Image;
+    let (root, mut s) = generated_library("undo-sibling-with-own-packet", &[("a.tif", "photo", Some(Image)), ("a.xmp", "own edits", None)]);
+    s.xmp.naming = SidecarNaming::Full;
+    rename_one(&mut s, 1, "b");
+    for (name, bytes) in [("b.jpg", "sibling"), ("b.jpg.xmp", "sibling edits"), ("a.xmp", "stray edits")] {
+        std::fs::write(root.join(name), bytes).unwrap();
+    }
+    let before = files_under(&root);
+    assert!(s.execute("edit.undo", &serde_json::json!({})).is_err());
+    assert_eq!(files_under(&root), before);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// Issue #4718: a stem packet another file shares exempts undo only when that packet is the one involved. Here the
@@ -2052,7 +2116,7 @@ fn a_rejected_undo_returns_each_packet_to_its_photo() {
 }
 
 #[test]
-fn catalog_rejection_refuses_copy_removal_if_either_packet_changed_or_disappeared() {
+fn catalog_rejection_can_skip_removal_only_when_the_copy_is_missing_and_the_original_is_intact() {
     for (packet, missing) in [("a.xmp", false), ("b.xmp", false), ("a.xmp", true), ("b.xmp", true)] {
         let fs = FakeFs::new(false, &[("p/a.jpg", "photo"), ("p/a.tif", "sibling"), ("p/a.xmp", "original")]);
         let [from, to] = ["a.jpg", "b.jpg"].map(|name| Path::new("p").join(name).to_string_lossy().into_owned());
@@ -2060,7 +2124,7 @@ fn catalog_rejection_refuses_copy_removal_if_either_packet_changed_or_disappeare
         let mut s = Session::new();
         s.catalog.apply(Op::AddPhoto { photo: Box::new(file_photo(1, &from)) }).unwrap();
         let moves = [(from, to.clone())];
-        let completed = move_all_guarded(&fs, &moves, &StemShares::new(), &HashMap::new(), OccupiedPackets::Refuse(SidecarNaming::Stem)).unwrap();
+        let completed = move_all_guarded(&fs, &moves, &StemShares::new(), None, OccupiedPackets::Refuse(SidecarNaming::Stem)).unwrap();
         let path = Path::new("p").join(packet);
         if missing {
             fs.remove_file(&path).unwrap();
@@ -2072,7 +2136,16 @@ fn catalog_rejection_refuses_copy_removal_if_either_packet_changed_or_disappeare
         let source = Source::File { path: to.clone() };
         let rejected = s.commit("Rename", Op::SetFile { id, file_name: String::new(), source: source.clone() });
         assert!(matches!(rejected, Err(EngineError::Catalog(_))));
-        let error = s.move_back_after_rejection(&fs, completed, vec![(id, &to, "")], true).0.unwrap_err();
+        let result = s.move_back_after_rejection(&fs, completed, vec![(id, &to, "")], true).0;
+        if missing && packet == "b.xmp" {
+            result.unwrap();
+            assert_eq!(s.catalog.photo(id).unwrap().source, Source::File { path: moves[0].0.clone() });
+            assert!(fs.is_file(Path::new(&moves[0].0)) && !fs.exists(Path::new(&to)));
+            assert_eq!(fs.packet_version(Path::new("p/a.xmp")).unwrap(), PacketVersion::of(b"original"));
+            assert!(!fs.exists(&path), "the missing copy was not recreated");
+            continue;
+        }
+        let error = result.unwrap_err();
         let reason = if missing { "no such packet" } else { "changed" };
         assert!(error.message.contains(packet) && error.message.contains(reason), "{error:?}");
         assert_eq!(fs.listing(), before);

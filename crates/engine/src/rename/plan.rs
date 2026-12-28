@@ -235,9 +235,9 @@ impl Session {
                 _ => None,
             })
             .collect();
-        let (shares, displaces) = self.stem_shares(fs, &moves);
+        let (shares, destination) = self.stem_shares(fs, &moves);
         let steps = self.commits();
-        let completed = match move_all_guarded(fs, &moves, &shares, &displaces, OccupiedPackets::Refuse(self.xmp.naming)) {
+        let completed = match move_all_guarded(fs, &moves, &shares, destination.as_ref(), OccupiedPackets::Refuse(self.xmp.naming)) {
             Ok(completed) => completed,
             Err(e) => {
                 let message = self.follow_stuck(&op, e, true).0;
@@ -422,9 +422,9 @@ impl Session {
 
     /// How each file `moves` takes from the library stands to the stem sidecar of its stem
     /// ([`StemShare`]), worked out while the library still has the files at their old paths.
-    pub(crate) fn stem_shares(&self, fs: &dyn MoveFs, moves: &[(String, String)]) -> (StemShares, HashMap<String, String>) {
+    pub(crate) fn stem_shares(&self, fs: &dyn MoveFs, moves: &[(String, String)]) -> (StemShares, Option<crate::sidecar::ImportStems>) {
         if moves.is_empty() {
-            return (StemShares::new(), HashMap::new());
+            return (StemShares::new(), None);
         }
         let from: HashSet<&str> = moves.iter().map(|(a, _)| a.as_str()).collect();
         let moving: Vec<&std::sync::Arc<Photo>> = self
@@ -456,17 +456,13 @@ impl Session {
         // raw, or a file whose name sorts first), takes its packet under its own file's name instead: the stem
         // sidecar there is that file's (the library as it is now stands for the library after the move, but for
         // the files that move).
-        let arriving: Vec<(&str, lightcraft_catalog::MediaKind)> =
-            moves.iter().filter_map(|(a, b)| kinds.get(a.as_str()).map(|k| (b.as_str(), *k))).collect();
-        let at_destination = (self.xmp.naming == SidecarNaming::Stem)
-            .then(|| crate::sidecar::ImportStems::for_moves(Some(&self.catalog), arriving.iter().copied(), &from));
+        let arriving = moves.iter().filter_map(|(a, b)| kinds.get(a.as_str()).map(|k| (b.as_str(), *k)));
+        let at_destination = crate::sidecar::ImportStems::for_moves(Some(&self.catalog), arriving, &from);
+        let stem_naming = self.xmp.naming == SidecarNaming::Stem;
         let mut shares = StemShares::new();
         for (a, b) in moves {
             let Some(mut share) = by_path.get(a.as_str()).copied() else { continue };
-            if matches!(share, StemShare::Owner | StemShare::Alone)
-                && !crate::sidecar::same_stem(a, b)
-                && at_destination.as_ref().is_some_and(|stems| !stems.owns(b))
-            {
+            if stem_naming && matches!(share, StemShare::Owner | StemShare::Alone) && !crate::sidecar::same_stem(a, b) && !at_destination.owns(b) {
                 // (with no stem packet to carry along there is nothing to demote, and nothing for undo to promote)
                 share = match (has_stem_packet(fs, a), share) {
                     (false, _) => StemShare::Sibling,
@@ -477,8 +473,9 @@ impl Session {
             // The lone file owns the stem sidecar of a shared destination. Remember that for undo and repairs
             // even when it has no packet yet: one it saves there later is its own, and undo takes it back
             // instead of leaving it to block redo. Not when a file on disk shares the stem at home.
-            if share == StemShare::Alone
-                && at_destination.as_ref().is_some_and(|stems| stems.displaces.contains_key(b))
+            if stem_naming
+                && share == StemShare::Alone
+                && at_destination.displaces.contains_key(b)
                 && !crate::sidecar::same_stem(a, b)
                 && !other_file_of_stem(fs, a)
             {
@@ -486,7 +483,7 @@ impl Session {
             }
             shares.insert(share_key(a, b), share);
         }
-        (shares, at_destination.map(|s| s.displaces).unwrap_or_default())
+        (shares, Some(at_destination))
     }
 
     /// Physical moves to the final `SetFile` destination of each photo. A merged history
