@@ -141,7 +141,13 @@ impl MixerStage {
     }
 
     fn from_mixer(mixer: &Mixer) -> Option<Self> {
-        let sliders: Vec<(usize, f32)> = mixer.bands().iter().flat_map(|b| [b.hue, b.sat, b.lum]).enumerate().map(|(i, v)| (i, v as f32)).collect();
+        let sliders: Vec<_> = mixer
+            .bands()
+            .iter()
+            .flat_map(|b| [b.hue, b.sat, b.lum])
+            .enumerate()
+            .map(|(i, v)| (i, if v.is_finite() { v.clamp(-100.0, 100.0) as f32 } else { 0.0 }))
+            .collect();
         combine(&sliders).map(|table| MixerStage { chroma: CHROMA, light: LIGHT, table })
     }
 
@@ -203,11 +209,27 @@ impl MaskMixer {
     }
 
     #[inline]
-    pub(crate) fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
-        match self {
+    pub(crate) fn apply(&self, rgb: [f32; 3], alpha: f32) -> [f32; 3] {
+        let mixed = match self {
             Self::Legacy(ops) => ops.apply(rgb, 0.0, 0.0),
             Self::Measured(stage) => stage.apply(rgb),
+        };
+        if alpha <= 1.0 {
+            return std::array::from_fn(|i| rgb[i] + alpha * (mixed[i] - rgb[i]));
         }
+
+        // Above full strength, extrapolate in OkLCh so a saturation cut can stop at grey.
+        use std::f32::consts::{PI, TAU};
+        let [l, c, h] = lab_to_lch(oklab_from_2020(rgb));
+        let [ml, mc, mh] = lab_to_lch(oklab_from_2020(mixed));
+        let hue = if c < 1e-5 {
+            mh
+        } else if mc < 1e-5 {
+            h
+        } else {
+            h + alpha * ((mh - h + PI).rem_euclid(TAU) - PI)
+        };
+        oklab_to_2020(lch_to_lab([(l + alpha * (ml - l)).max(0.0), (c + alpha * (mc - c)).max(0.0), hue]))
     }
 }
 

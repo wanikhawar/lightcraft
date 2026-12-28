@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Color Mixer for masks
+- Adjust Hue, Saturation and Luminance in eight color bands inside a mask. The section eye bypasses the mixer while keeping its settings.
+
 ### The two keyword lists say what they do
 - The left sidebar's By Keyword section browses photos by keyword. Pointing at a row says “Show photos with …”
   and tells you when child keywords are included. The chosen row says “Stop showing only photos with …”

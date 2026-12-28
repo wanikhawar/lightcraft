@@ -219,6 +219,59 @@ fn cancelling_or_switching_masks_discards_the_live_mixer_edit() {
 }
 
 #[test]
+fn unrelated_catalog_writes_and_mask_queries_keep_a_live_mixer_drag() {
+    let mut h = mask_panel();
+    let active = h.app.session.active().unwrap();
+    let other = h.app.session.visible_cloned().into_iter().find(|id| *id != active).unwrap();
+    let rating = (h.app.session.catalog.photo(other).unwrap().rating + 1) % 6;
+    click(&mut h, "section:maskMixer");
+    let end = drag_saturation(&mut h);
+    let preview = mask(&h).mixer;
+    assert!(!preview.is_neutral());
+
+    h.app.run("mask.effects", json!({})).unwrap();
+    h.app.session.catalog.apply(lightcraft_catalog::Op::SetRating { id: other, rating }).unwrap();
+    h.step();
+    assert!(h.app.session.interaction.is_some());
+    assert_eq!(mask(&h).mixer, preview);
+    pointer(&mut h, end, false);
+    assert!(h.app.session.interaction.is_none());
+    assert_eq!(mask(&h).mixer, preview);
+}
+
+#[test]
+fn switching_to_crop_discards_a_live_mixer_preview() {
+    let mut h = mask_panel();
+    click(&mut h, "section:maskMixer");
+    let undo = h.app.session.undo.len();
+    let end = drag_saturation(&mut h);
+    assert!(!mask(&h).mixer.is_neutral());
+    exec(&mut h, "panel.crop", json!({}));
+    pointer(&mut h, end, false);
+
+    let photo = h.app.session.active().unwrap();
+    assert!(h.app.session.develop_of(photo).unwrap().masks[0].mixer.is_neutral());
+    assert_eq!(h.app.session.undo.len(), undo);
+}
+
+#[test]
+fn a_photo_edit_commits_when_it_interrupts_a_live_mixer_drag() {
+    let mut h = mask_panel();
+    click(&mut h, "section:maskMixer");
+    let undo = h.app.session.undo.len();
+    let end = drag_saturation(&mut h);
+    assert!(!mask(&h).mixer.is_neutral());
+    exec(&mut h, "develop.set", json!({"control": "light.exposure", "value": 1.0}));
+    pointer(&mut h, end, false);
+
+    let id = h.app.session.active().unwrap();
+    let settings = h.app.session.develop_of(id).unwrap();
+    assert!(settings.light.exposure > 0.0);
+    assert!(mask(&h).mixer.is_neutral());
+    assert_eq!(h.app.session.undo.len(), undo + 1);
+}
+
+#[test]
 fn switching_masks_retires_the_mask_mixer_number_draft() {
     let mut h = mask_panel();
     let other = mask(&h).id;
