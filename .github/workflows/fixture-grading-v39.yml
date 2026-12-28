@@ -1,0 +1,16 @@
+name: Generate catalog format 39 grading fixtures
+on: [push]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p lightcraft-catalog write_this_formats_fixture -- --ignored
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catalog-v39-grading-fixtures
+          path: crates/catalog/src/fixtures/v39-*
+          if-no-files-found: error
