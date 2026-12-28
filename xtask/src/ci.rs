@@ -114,17 +114,42 @@ fn doctests() -> (Command, String) {
     (c, "cargo test --no-fail-fast --workspace --doc".to_owned())
 }
 
+/// The bundle's test binary with the shard-map key `key` (`ci --prebuilt`).
+fn prebuilt_binary(root: &std::path::Path, dir: &std::path::Path, key: &str) -> Result<test::Binary, String> {
+    let (binaries, _) = ci_prebuilt::load(root, dir, &Default::default())?;
+    binaries.into_iter().find(|b| b.key == key).ok_or_else(|| format!("--prebuilt: no test binary {key} in {}", dir.display()))
+}
+
+/// The test binary that holds [`TRANSLATION_GAPS_TEST`].
+const TRANSLATION_GAPS_BINARY: &str = "lightcraft-ui-egui/lib/lightcraft_ui_egui";
+
+/// The test binary that holds the GPU probe.
+const GPU_PROBE_BINARY: &str = "lightcraft-gpu/test/it";
+
 /// The test that prints the messages each language lacks (shown in English); it always passes.
 const TRANSLATION_GAPS_TEST: &str = "i18n::tests::translation_gaps_report";
 
 /// Print the translation gaps report into the log: [`TRANSLATION_GAPS_TEST`] of lightcraft-ui-egui,
-/// run from the test binary the test step built (found with `--no-run` and the step's own
-/// arguments, so nothing rebuilds). A report that can't run is a note, never a failed step.
-fn translation_gaps(root: &std::path::Path) {
+/// run from the `prebuilt` bundle's test binary, or the one the test step built (found with
+/// `--no-run` and the step's own arguments, so nothing rebuilds). A report that can't run is a
+/// note, never a failed step.
+fn translation_gaps(root: &std::path::Path, prebuilt: Option<&std::path::Path>) {
     eprintln!("\n=== ci: translation gaps ===");
+    let binary = match prebuilt {
+        Some(dir) => prebuilt_binary(root, dir, TRANSLATION_GAPS_BINARY),
+        None => built_translation_binary(),
+    };
+    let ran = binary.and_then(|binary| test::run_binary(root, &binary, &["--exact", TRANSLATION_GAPS_TEST, "--nocapture", "--quiet"], None));
+    if let Err(e) = ran {
+        eprintln!("note: the translation gaps report did not run: {e}");
+    }
+}
+
+/// lightcraft-ui-egui's library test binary, from the workspace test build.
+fn built_translation_binary() -> Result<test::Binary, String> {
     let mut c = cargo();
     c.args(["test", "--no-run", "--message-format=json"]).args(with_test_targets(&["--workspace"]));
-    let binary = c.output().map_err(|e| format!("cargo test --no-run: {e}")).and_then(|out| {
+    c.output().map_err(|e| format!("cargo test --no-run: {e}")).and_then(|out| {
         String::from_utf8_lossy(&out.stdout)
             .lines()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
@@ -136,18 +161,14 @@ fn translation_gaps(root: &std::path::Path) {
             })
             .and_then(|m| {
                 Some(test::Binary {
-                    key: "lightcraft-ui-egui/lib/lightcraft_ui_egui".to_owned(),
+                    key: TRANSLATION_GAPS_BINARY.to_owned(),
                     package: "lightcraft-ui-egui".to_owned(),
                     manifest: m["manifest_path"].as_str()?.to_owned(),
                     exe: m["executable"].as_str()?.to_owned(),
                 })
             })
             .ok_or_else(|| format!("no lightcraft-ui-egui test binary in the build (cargo exited with {})", out.status))
-    });
-    let ran = binary.and_then(|binary| test::run_binary(root, &binary, &["--exact", TRANSLATION_GAPS_TEST, "--nocapture", "--quiet"], None));
-    if let Err(e) = ran {
-        eprintln!("note: the translation gaps report did not run: {e}");
-    }
+    })
 }
 
 /// `ci --shard`'s `-p PKG` / `--package PKG` options: the package names and the indexes of their
@@ -220,7 +241,7 @@ pub(crate) fn cmd_ci(args: &[&str]) -> Result<(), String> {
         !matches!(**a, "--hardware" | "--summary-md" | "--quick" | "--base" | "--lint" | "--shard" | "--affected" | "-p" | "--package" | "--prebuilt")
             && !option_values.contains(i)
     });
-    let prebuilt = ci_prebuilt::option(args, shard.is_some(), !packages.is_empty())?;
+    let prebuilt = ci_prebuilt::option(args, shard.is_some())?;
     if let Some((_, other)) = unknown {
         return Err(format!("ci: unknown option `{other}`\n\n{USAGE}"));
     }
@@ -284,7 +305,8 @@ pub(crate) fn cmd_ci(args: &[&str]) -> Result<(), String> {
         if gpu.borrow().is_null() {
             eprintln!("\n=== ci: GPU probe ===");
             let t = std::time::Instant::now();
-            let mut found = ci_report::gpu(probe_gpu, hardware);
+            let binary = prebuilt.as_deref().map(|dir| prebuilt_binary(&root, dir, GPU_PROBE_BINARY));
+            let mut found = ci_report::gpu(|backend| probe_gpu(&root, binary.as_ref(), backend), hardware);
             found["seconds"] = serde_json::json!(t.elapsed().as_secs_f64());
             *gpu.borrow_mut() = found;
         }
@@ -347,7 +369,14 @@ pub(crate) fn cmd_ci(args: &[&str]) -> Result<(), String> {
                     Some(s) => {
                         let count = shard::run_shard(&root, s, &packages, scope.as_ref(), prebuilt.as_deref(), &ci_report::skip_log(&root, "test"))?;
                         listed_tests.set(Some(count));
-                        if workspace_extras { test(doctests(), "test") } else { Ok(()) }
+                        if !workspace_extras {
+                            Ok(())
+                        } else if prebuilt.is_some() {
+                            eprintln!("note: --prebuilt runs no doctests (they need the build directory; the job that built the tests runs them)");
+                            Ok(())
+                        } else {
+                            test(doctests(), "test")
+                        }
                     }
                     None => test(tests(&with_test_targets(&["--workspace"])), "test").and_then(|()| test(doctests(), "test")),
                 },
@@ -417,7 +446,7 @@ pub(crate) fn cmd_ci(args: &[&str]) -> Result<(), String> {
         eprintln!("\n=== ci: {name} ===");
         let t = std::time::Instant::now();
         let r = f();
-        let status = step_status(&r, listed_tests.get(), workspace_extras);
+        let status = step_status(&r, listed_tests.get(), workspace_extras && prebuilt.is_none());
         nothing_to_run = status == "nothing to run";
         if let Some(s) = shard.filter(|_| affected && nothing_to_run) {
             eprintln!("{}", ci_affected::nothing_to_run(s.k, s.n));
@@ -426,7 +455,7 @@ pub(crate) fn cmd_ci(args: &[&str]) -> Result<(), String> {
         if *name == "test" && workspace_extras {
             // right after the workspace tests, before parity and wasm build other feature sets
             probe();
-            translation_gaps(&root);
+            translation_gaps(&root, prebuilt.as_deref());
         }
         if let Err(e) = r {
             failure = Some((*name, e));
@@ -486,12 +515,24 @@ pub(crate) fn cmd_ci(args: &[&str]) -> Result<(), String> {
 }
 
 /// Run the ignored `gpu_probe` test of lightcraft-gpu: the pipeline's device (`None`) or one
-/// backend's adapters. `--workspace`, like the test step, so its build is reused (every crate's `it`
-/// binary starts; only lightcraft-gpu's has the test). Its stdout, or why
-/// it failed (a driver that crashes while it is enumerated, issue #136, ends up here, not in xtask).
-fn probe_gpu(backend: Option<&str>) -> Result<String, String> {
-    let mut c = cargo();
-    c.args(["test", "-q", "--workspace", "--test", "it", "--", "--ignored", "--exact", "gpu_probe::gpu_probe", "--nocapture"]);
+/// backend's adapters. From the `prebuilt` bundle's binary ([`GPU_PROBE_BINARY`]) when there is one;
+/// else `--workspace`, like the test step, so its build is reused (every crate's `it` binary starts;
+/// only lightcraft-gpu's has the test). Its stdout, or why it failed (a driver that crashes while it
+/// is enumerated, issue #136, ends up here, not in xtask).
+fn probe_gpu(root: &std::path::Path, prebuilt: Option<&Result<test::Binary, String>>, backend: Option<&str>) -> Result<String, String> {
+    let mut c = match prebuilt {
+        Some(binary) => {
+            let mut c = test::binary_command(root, binary.as_ref().map_err(Clone::clone)?, None);
+            c.arg("--quiet");
+            c
+        }
+        None => {
+            let mut c = cargo();
+            c.args(["test", "-q", "--workspace", "--test", "it", "--"]);
+            c
+        }
+    };
+    c.args(["--ignored", "--exact", "gpu_probe::gpu_probe", "--nocapture"]);
     c.env("LIGHTCRAFT_GPU_PROBE", backend.unwrap_or(""));
     let out = c.output().map_err(|e| format!("gpu_probe: {e}"))?;
     if !out.status.success() {

@@ -1,9 +1,11 @@
-//! Test binaries built on one machine and run on another: `cargo xtask ci --build-tests DIR --target
-//! TRIPLE -p PKG...` builds the packages' test targets for `TRIPLE` and collects them in `DIR`, and
-//! `cargo xtask ci --shard K/N --prebuilt DIR -p PKG...` runs a shard from `DIR` without building.
+//! Test binaries built once and run elsewhere: `cargo xtask ci --build-tests DIR [--target TRIPLE]
+//! [-p PKG]...` builds the test targets (of the workspace, or of the `-p` packages; for the host, or
+//! `TRIPLE`) and collects them in `DIR`, and `cargo xtask ci --shard K/N --prebuilt DIR [-p PKG]...`
+//! runs a shard from `DIR` without building.
 //!
-//! The Windows gate cross-compiles once on a Linux runner and its shards only run the result on
-//! Windows, so no shard spends time compiling there (`.github/workflows/windows-xwin-gate.yml`).
+//! Both gates build once, so no shard spends time compiling: the Linux one in a job of its own
+//! (`.github/workflows/ci.yml`), the Windows one by cross-compiling on a Linux runner
+//! (`.github/workflows/windows-xwin-gate.yml`).
 //!
 //! `DIR/bin/` holds each test executable under cargo's own (hashed, so unique) file name, and
 //! `DIR/tests.json` lists them in `binaries`, with `manifest` relative to the workspace root
@@ -35,14 +37,11 @@ fn value<'a>(args: &[&'a str], name: &str) -> Result<Option<&'a str>, String> {
 }
 
 /// `ci --shard ... --prebuilt DIR`: the directory (absolute), or `None` without the option. It
-/// needs `--shard` and at least one `-p` (the workspace-wide extras of shard 1 build with cargo).
-pub(crate) fn option(args: &[&str], shard: bool, has_packages: bool) -> Result<Option<PathBuf>, String> {
+/// needs `--shard`.
+pub(crate) fn option(args: &[&str], shard: bool) -> Result<Option<PathBuf>, String> {
     let Some(dir) = value(args, "--prebuilt")? else { return Ok(None) };
     if !shard {
         return Err("ci: --prebuilt only applies to --shard".into());
-    }
-    if !has_packages {
-        return Err("ci: --prebuilt needs -p (the packages whose test binaries were built into it)".into());
     }
     std::path::absolute(dir).map(Some).map_err(|e| format!("ci: --prebuilt {dir}: {e}"))
 }
@@ -56,15 +55,12 @@ fn packages(args: &[&str]) -> Result<BTreeSet<String>, String> {
     Ok(out)
 }
 
-/// `cargo xtask ci --build-tests DIR --target TRIPLE -p PKG...`.
+/// `cargo xtask ci --build-tests DIR [--target TRIPLE] [-p PKG]...`.
 pub(crate) fn cmd_build_tests(root: &Path, args: &[&str]) -> Result<(), String> {
     let (dir, target, packages) = (value(args, "--build-tests")?, value(args, "--target")?, packages(args)?);
-    let (Some(dir), Some(target)) = (dir, target) else {
-        return Err("ci: --build-tests DIR needs --target TRIPLE".into());
+    let Some(dir) = dir else {
+        return Err("ci: --build-tests needs a directory".into());
     };
-    if packages.is_empty() {
-        return Err("ci: --build-tests needs -p PKG...".into());
-    }
     let known = ["--build-tests", "--target", "-p", "--package"];
     let skip: Vec<usize> = args.iter().enumerate().filter(|(_, a)| known.contains(a)).map(|(i, _)| i + 1).collect();
     if let Some((_, other)) = args.iter().enumerate().find(|(i, a)| !known.contains(a) && !skip.contains(i)) {
@@ -82,7 +78,13 @@ pub(crate) fn cmd_build_tests(root: &Path, args: &[&str]) -> Result<(), String> 
     }
     let metadata = crate::metadata()?;
     let selected = test::packages(&metadata, &packages)?;
-    let (binaries, bins) = test::build_only_with_bins(&selected, &["--target", target])?;
+    // the build job saves the cache entry, as a shard that builds does
+    test::record_xtask();
+    let extra: Vec<&str> = target.map(|t| ["--target", t]).into_iter().flatten().collect();
+    // the whole workspace is built as `ci --shard` builds it, so features resolve alike and the cache applies
+    let (binaries, bins) =
+        if packages.is_empty() { test::build_workspace_with_bins(&selected, &extra)? } else { test::build_only_with_bins(&selected, &extra)? };
+    let packages: BTreeSet<String> = selected.values().map(|p| p.name.clone()).collect();
     let mut targets = test_targets(&metadata, &packages);
     // Cargo skips targets whose required features are off. Record the ones it actually enabled.
     for b in &binaries {

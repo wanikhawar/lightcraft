@@ -106,6 +106,26 @@ exit 1 # The report is advisory.
 }
 
 #[test]
+fn a_prebuilt_shard_one_runs_its_extras_from_the_bundle_without_building() {
+    let ws = Workspace::new("prebuilt-extras", REST_ONLY);
+    fs::create_dir_all(ws.0.join("crates/ui-egui")).unwrap();
+    fs::create_dir_all(ws.0.join("bundle/bin")).unwrap();
+    ws.executable("cargo", "case \"$1\" in test|build) echo \"$@\" >> \"$(dirname \"$0\")/built\" ;; esac\nexit 7");
+    ws.executable("bundle/bin/report", "echo ran-translation-report");
+    let key = "lightcraft-ui-egui/lib/lightcraft_ui_egui";
+    let manifest = json!({
+        "binaries": [{"key": key, "package": "lightcraft-ui-egui", "manifest": "crates/ui-egui/Cargo.toml", "exe": "report"}],
+        "test_targets": {"lightcraft-ui-egui": [key]},
+    });
+    fs::write(ws.0.join("bundle/tests.json"), manifest.to_string()).unwrap();
+    let output = ws.xtask(&["ci", "--shard", "1/2", "--prebuilt", "bundle"]).output().unwrap();
+    let (stdout, stderr) = text(&output);
+    assert!(output.status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.lines().any(|line| line == "ran-translation-report"), "{stdout}\n{stderr}");
+    assert!(!ws.0.join("built").exists(), "{stderr}");
+}
+
+#[test]
 fn a_shard_runs_later_binaries_and_reports_listed_counts_after_listing_fails() {
     let ws = Workspace::new("list-failure", REST_ONLY);
     ws.fake_cargo(&[
