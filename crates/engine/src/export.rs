@@ -108,6 +108,45 @@ impl crate::Session {
             .map(|look| look.serial)
     }
 
+    /// Keep up to the usual History limit, or more if their steps can still be used in this session.
+    /// Only eligible serials are evicted, oldest publication first.
+    fn trim_history_export_serials(&self, id: lightcraft_catalog::PhotoId, history: &[lightcraft_catalog::HistoryStep], serials: &mut Vec<u64>) {
+        use lightcraft_catalog::{HistoryStep, Op};
+        let mut excess = serials.len().saturating_sub(lightcraft_catalog::HISTORY_LIMIT);
+        if excess == 0 {
+            return;
+        }
+
+        let mut evictable: std::collections::HashSet<_> = serials.iter().copied().collect();
+        let mut protect = |steps: &[HistoryStep]| {
+            for control in steps.iter().filter_map(|step| step.control.as_ref()) {
+                evictable.remove(&control.serial);
+            }
+        };
+        protect(history);
+        let mut ops: Vec<_> = self.undo.iter().chain(&self.redo).map(|entry| &entry.op).collect();
+        while let Some(op) = ops.pop() {
+            match op {
+                Op::SetHistory { id: photo, history } if *photo == id => protect(history),
+                Op::PushHistory { id: photo, step } if *photo == id => protect(std::slice::from_ref(step)),
+                Op::AddPhoto { photo } if photo.id == id => protect(&photo.history),
+                Op::Batch { ops: nested } => ops.extend(nested),
+                _ => {}
+            }
+        }
+        for serial in self.pending_history_export_serials(id) {
+            evictable.remove(&serial);
+        }
+
+        serials.retain(|serial| {
+            if excess > 0 && evictable.contains(serial) {
+                excess -= 1;
+                return false;
+            }
+            true
+        });
+    }
+
     /// Save boundaries for files that were published. Re-exporting a known look writes no catalog record, but the queued
     /// changes are still tried (a marker from an earlier export may be held in memory only), and so are those of an edit in
     /// progress that preparing the export committed, even when no look was reserved for it (a drag of several controls) or
@@ -117,7 +156,7 @@ impl crate::Session {
         use lightcraft_catalog::Op;
         let published = !exports.is_empty();
         let mut updates = std::collections::BTreeMap::new();
-        for HistoryExport(export) in exports {
+        for HistoryExport(export) in &exports {
             if export.library != self.library_generation() {
                 continue;
             }
@@ -131,18 +170,7 @@ impl crate::Session {
             .into_iter()
             .filter_map(|(id, mut serials)| {
                 let photo = self.catalog.photo(id)?;
-                if serials.len() > lightcraft_catalog::HISTORY_LIMIT {
-                    let retained: std::collections::HashSet<_> =
-                        photo.history.iter().filter_map(|step| step.control.as_ref().map(|c| c.serial)).collect();
-                    let mut excess = serials.len() - lightcraft_catalog::HISTORY_LIMIT;
-                    serials.retain(|serial| {
-                        if excess > 0 && !retained.contains(serial) {
-                            excess -= 1;
-                            return false;
-                        }
-                        true
-                    });
-                }
+                self.trim_history_export_serials(id, &photo.history, &mut serials);
                 (photo.history_exports != serials).then_some(Op::SetHistoryExports { id, serials })
             })
             .collect();

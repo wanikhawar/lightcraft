@@ -1420,9 +1420,10 @@ impl Catalog {
                 let p = self.photo_mut(id)?;
                 Op::SetHistoryCursor { id, cursor: std::mem::replace(&mut p.history_cursor, cursor) }
             }
-            Op::SetHistoryExports { id, mut serials } => {
+            Op::SetHistoryExports { id, serials } => {
                 let p = self.photo_mut(id)?;
-                serials.drain(..serials.len().saturating_sub(HISTORY_LIMIT));
+                // The session prunes these in publication order. The saved list can exceed the
+                // History limit when Undo, Redo, or pending exports still need older steps.
                 Op::SetHistoryExports { id, serials: std::mem::replace(&mut p.history_exports, serials) }
             }
             Op::AddAlbum { album } => {
