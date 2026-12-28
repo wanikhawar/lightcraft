@@ -1,0 +1,30 @@
+# Scratch only: drives the built app with the real depth model.
+name: Depth app test
+on:
+  push:
+    branches: [ci/depth-app-test]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: |
+          sudo apt-get update -q && sudo apt-get install -yq xvfb mesa-vulkan-drivers libfontconfig1 libxkbcommon-x11-0 libegl1 libgl1 python3-numpy python3-pil &
+          mkdir -p "$RUNNER_TEMP/app" "$RUNNER_TEMP/photos"
+          gh run download 52278491553 -R "$GITHUB_REPOSITORY" -n rc-linux-x86_64 -D "$RUNNER_TEMP/app" &
+          cd "$RUNNER_TEMP/photos"
+          get() { curl -fsSL --retry 3 -A "ci-test/1.0" -o "$1" "$2" || echo "missing $1"; }
+          get a-tetons.jpg "https://commons.wikimedia.org/wiki/Special:FilePath/Adams_The_Tetons_and_the_Snake_River.jpg?width=1920" &
+          get b-mother.jpg "https://commons.wikimedia.org/wiki/Special:FilePath/Lange-MigrantMother02.jpg?width=1280" &
+          get c-indoor.jpg "https://raw.githubusercontent.com/dieli/d750-lightcraft-colorchecker/f37f4054b62fa7fb02f35ab8b7ce508f2196459d/images/indoor-lightroom.jpg" &
+          wait; ls -l . ../app; chmod +x ../app/*.AppImage
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - run: xvfb-run -a -s "-screen 0 1600x1000x24" python3 .github/drive.py "$(ls "$RUNNER_TEMP"/app/*.AppImage | head -1)" "$RUNNER_TEMP/work" "$RUNNER_TEMP"/photos/*
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: app-test, path: "${{ runner.temp }}/work/out" }
