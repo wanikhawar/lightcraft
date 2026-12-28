@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::develop::edit_if_changed;
 use super::{CommandSpec, bad, cmd, f64_req, has_active, str_param};
+use crate::media::hide_grading_wheels;
 use crate::{Result, Session};
 
 /// The wheel `name` of `g`, with its name for the history.
@@ -90,7 +91,17 @@ fn pick_wheel_color(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "grading.pickWheelColor";
     let wheel = wheel_param(p, C)?;
     let (x, y) = (f64_req(p, "x", C)?, f64_req(p, "y", C)?);
-    let rgb = super::color::probe(s, C, x, y, super::color::no_grain)?;
+    let hidden = p
+        .get("hiddenWheels")
+        .map(|v| serde_json::from_value(v.clone()).map_err(|_| bad(C, "`hiddenWheels` must be an array of four booleans")))
+        .transpose()?
+        .unwrap_or_default();
+    // The eyedropper chooses a swatch from the developed photo. A pre-grading OkLCh sample would
+    // measure the color entering the grading stage. HSV expresses the photo color in the swatch's own units.
+    let rgb = super::color::probe(s, C, x, y, |d| {
+        super::color::no_grain(d);
+        hide_grading_wheels(&mut d.grading, hidden);
+    })?;
     let [h, sat, _] = lightcraft_color::perceptual::rgb_to_hsv(rgb);
     apply_wheel_color(s, C, wheel, f64::from(h.round().rem_euclid(360.0)), f64::from((sat * 100.0).round()))
 }
@@ -152,7 +163,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Pick Grading Wheel Color",
             [],
             None,
-            "{wheel: shadows|midtones|highlights|global, x, y: normalized corrected photo coordinates} — sample hue and saturation → {hue, sat}",
+            "{wheel: shadows|midtones|highlights|global, x, y: normalized corrected photo coordinates, hiddenWheels?: [shadows, midtones, highlights, global] booleans} — sample the developed photo's sRGB hue and saturation → {hue, sat}",
             can_edit_wheel,
             pick_wheel_color
         ),

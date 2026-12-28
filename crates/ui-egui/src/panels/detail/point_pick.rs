@@ -198,7 +198,8 @@ pub(super) fn pick_at(app: &mut LightcraftApp, ui: &egui::Ui, map: &CanvasMap, q
                 && app.session.active() == Some(photo)
             {
                 let n = map.norm(q);
-                match app.run("grading.pickWheelColor", json!({"wheel": wheel, "x": n.x, "y": n.y})) {
+                let hidden = app.ui.grading_hidden_for(photo);
+                match app.run("grading.pickWheelColor", json!({"wheel": wheel, "x": n.x, "y": n.y, "hiddenWheels": hidden})) {
                     Ok(color) => {
                         let hue = color["hue"].as_f64().unwrap_or_default();
                         let sat = color["sat"].as_f64().unwrap_or_default();

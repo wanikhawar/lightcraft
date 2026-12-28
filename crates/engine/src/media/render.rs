@@ -4,6 +4,15 @@ use super::{
     Arc, DevelopSettings, Hash128, Histogram, PhotoId, PreviewCache, Quality, RenderRequest, Rendered, Rgb32f, Rgba8, Source, SourceInfo, StageCache,
 };
 
+/// Turn off the requested grading wheels for a view or a sample of that view.
+pub(crate) fn hide_grading_wheels(g: &mut lightcraft_develop::ColorGrading, hidden: [bool; 4]) {
+    for (off, wheel) in hidden.into_iter().zip([&mut g.shadows, &mut g.midtones, &mut g.highlights, &mut g.global]) {
+        if off {
+            *wheel = lightcraft_develop::Wheel::default();
+        }
+    }
+}
+
 /// Everything needed to render one photo, detached from the session.
 #[derive(Clone)]
 pub struct RenderJob {
@@ -292,12 +301,7 @@ impl RenderJob {
             return self;
         }
         let mut s = (*self.settings).clone();
-        let g = &mut s.grading;
-        for (off, wheel) in hidden.into_iter().zip([&mut g.shadows, &mut g.midtones, &mut g.highlights, &mut g.global]) {
-            if off {
-                *wheel = lightcraft_develop::Wheel::default();
-            }
-        }
+        hide_grading_wheels(&mut s.grading, hidden);
         let bits = hidden.iter().enumerate().fold(0u64, |b, (i, h)| b | ((*h as u64) << i));
         self.view_settings(s, bits)
     }

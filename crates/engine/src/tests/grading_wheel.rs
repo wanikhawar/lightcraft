@@ -1,9 +1,15 @@
 //! Color Grading wheel commands.
 
+use std::sync::Arc;
+
+use lightcraft_catalog::{Op, Photo, Source};
+use lightcraft_color::{REC2020, SRGB, transfer::srgb_to_linear};
 use lightcraft_develop::{ColorGrading, Wheel};
+use lightcraft_raster::Rgb32f;
 use serde_json::json;
 
-use crate::{EngineError, Session};
+use crate::media::SourceLevel;
+use crate::{EngineError, Selection, Session};
 
 fn grading(s: &Session) -> ColorGrading {
     s.develop_of(s.active().unwrap()).unwrap().grading
@@ -79,28 +85,48 @@ fn reset_one_wheel_preserves_the_other_settings_and_is_undoable() {
 
 #[test]
 fn setting_and_sampling_a_wheel_color_each_take_one_undo_step() {
-    let mut s = tinted();
+    // A generated, uniform sRGB patch [153, 102, 204] at hue 270° and saturation 50%.
+    let mut s = Session::new();
+    let id = s.catalog.alloc_photo_id();
+    let photo = Photo::new(id, Source::File { path: "/photos/patch.png".into() }, "patch.png", "PNG", 16, 16, "2026-01-01T00:00:00");
+    s.catalog.apply(Op::AddPhoto { photo: Box::new(photo) }).unwrap();
+    s.selection = Selection::single(id);
+    let patch = SRGB.to_space(&REC2020).apply_f32([0.6, 0.4, 0.8].map(srgb_to_linear));
+    s.media.insert(id, SourceLevel::Thumb, Arc::new(Rgb32f::filled(16, 16, patch)));
+
+    let mut pick = json!({"wheel": "shadows", "x": 0.5, "y": 0.5});
+    let patch_color = json!({"hue": 270.0, "sat": 50.0});
+    assert_eq!(s.execute("grading.pickWheelColor", &pick).unwrap(), patch_color);
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute(
+        "develop.set",
+        &json!({"values": {
+            "grading.shadows.lum": -12,
+            "grading.global.hue": 60, "grading.global.sat": 100,
+            "grading.blending": 70, "grading.balance": -25,
+        }}),
+    )
+    .unwrap();
+
     let before = grading(&s);
     let undo = s.undo.len();
-    for (command, params) in [
-        ("grading.setWheelColor", json!({"wheel": "shadows", "hue": 180, "sat": 60})),
-        ("grading.pickWheelColor", json!({"wheel": "shadows", "x": 0.5, "y": 0.5})),
+    let mut pick_hidden = pick.clone();
+    pick_hidden["hiddenWheels"] = json!([true, false, false, true]);
+    for (command, params, hue, sat) in [
+        ("grading.setWheelColor", json!({"wheel": "shadows", "hue": 180, "sat": 60}), 180.0, 60.0),
+        ("grading.pickWheelColor", pick_hidden, 270.0, 50.0),
     ] {
         let result = s.execute(command, &params).unwrap();
-        let changed = grading(&s);
-        assert_ne!((changed.shadows.hue, changed.shadows.sat), (before.shadows.hue, before.shadows.sat));
-        assert_eq!(changed.shadows.lum, before.shadows.lum);
-        assert_eq!(
-            changed,
-            ColorGrading {
-                shadows: Wheel { hue: result["hue"].as_f64().unwrap(), sat: result["sat"].as_f64().unwrap(), ..before.shadows },
-                ..before
-            }
-        );
+        assert_eq!(result, json!({"hue": hue, "sat": sat}));
+        assert_eq!(grading(&s), ColorGrading { shadows: Wheel { hue, sat, ..before.shadows }, ..before });
         assert_eq!(s.undo.len(), undo + 1);
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(grading(&s), before);
     }
+    assert_ne!(s.execute("grading.pickWheelColor", &pick).unwrap(), patch_color, "the default includes the stored tint");
+    s.execute("edit.undo", &json!({})).unwrap();
+    pick["hiddenWheels"] = json!([true, false, false, false]);
+    assert_ne!(s.execute("grading.pickWheelColor", &pick).unwrap(), patch_color, "a wheel left visible still contributes its tint");
 }
 
 #[test]
