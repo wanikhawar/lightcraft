@@ -874,6 +874,7 @@ pub fn colour_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<nrc
                     keep: None,
                     mattes: None,
                     full: p.full.clone(),
+                    camera_detail: None,
                     frame_context: None,
                     ..*p
                 };
@@ -925,6 +926,7 @@ pub fn black_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<f32>
                 keep: None,
                 mattes: None,
                 full: p.full.clone(),
+                camera_detail: None,
                 frame_context: None,
                 ..*p
             };
