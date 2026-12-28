@@ -1,0 +1,74 @@
+# Scratch only: compares lightcraft-depth with the original Python model on the same inputs.
+name: Depth compare
+on:
+  push:
+    branches: [ci/depth-compare]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Model
+        run: |
+          mkdir -p "$RUNNER_TEMP/model" && cd "$RUNNER_TEMP/model"
+          base=https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf/resolve/5426e4f0f36572d16453bbda7a8389317b1bef99
+          for f in model.safetensors config.json preprocessor_config.json; do curl -fsSL --retry 3 -O "$base/$f"; done
+          echo "3152477ce0d8d6978d76b995120de97cb5b928701fd0f817769f59e249a16b70  model.safetensors" | sha256sum -c
+      - name: Reference (Python) and port (Rust), side by side
+        run: |
+          (python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" -q install torch torchvision --index-url https://download.pytorch.org/whl/cpu \
+            && "$RUNNER_TEMP/v/bin/pip" -q install transformers pillow numpy) > "$RUNNER_TEMP/pip.log" 2>&1 &
+          pip=$!
+          cargo build --release -p lightcraft-depth --example depth_dump
+          wait $pip || { cat "$RUNNER_TEMP/pip.log"; exit 1; }
+          cat > "$RUNNER_TEMP/ref.py" <<'PY'
+          import os, subprocess, sys, time
+          import numpy as np, torch, transformers
+          from PIL import Image
+          from transformers import AutoImageProcessor, AutoModelForDepthEstimation
+          model_dir, exe, out = sys.argv[1:4]
+          print("torch", torch.__version__, "transformers", transformers.__version__)
+          proc = AutoImageProcessor.from_pretrained(model_dir)
+          model = AutoModelForDepthEstimation.from_pretrained(model_dir).eval()
+          bad = 0
+          def check(name, x):
+              global bad
+              _, _, h, w = x.shape
+              a, b = f"{out}/{name}.in", f"{out}/{name}.out"
+              x.numpy().astype("<f4").tofile(a)
+              with torch.no_grad():
+                  ref = model(pixel_values=x).predicted_depth[0].numpy()
+              t = time.time()
+              subprocess.run([exe, model_dir, a, str(w), str(h), b], check=True)
+              t = time.time() - t
+              got = np.fromfile(b, "<f4").reshape(ref.shape)
+              d = np.abs(got - ref)
+              rel = d.max() / max(ref.max(), 1e-6)
+              corr = np.corrcoef(got.ravel(), ref.ravel())[0, 1]
+              ok = rel < 5e-3
+              bad += not ok
+              print(f"{name} {w}x{h}: ref {ref.min():.3f}..{ref.max():.3f}, max diff {d.max():.5f} ({rel:.2e} of range), mean {d.mean():.6f}, corr {corr:.6f}, port {t:.1f}s incl. load {'ok' if ok else 'DIFFERS'}")
+              s = np.concatenate([ref, got], 1) / max(ref.max(), 1e-6)
+              Image.fromarray((s.clip(0, 1) * 255).astype("uint8")).save(f"{out}/{name}.png")
+          for p in ["ba-tetons", "ba-earthrise", "ba-migrant-mother"]:
+              im = Image.open(f"docs/images/{p}.jpg").convert("RGB")
+              check(p, proc(images=im, return_tensors="pt")["pixel_values"])
+          im = Image.open("docs/images/ba-tetons.jpg").convert("RGB")
+          m, s = torch.tensor(proc.image_mean).view(3,1,1), torch.tensor(proc.image_std).view(3,1,1)
+          for w, h in [(518, 518), (252, 140), (980, 252)]:
+              t = torch.from_numpy(np.asarray(im.resize((w, h))).copy()).permute(2, 0, 1).float() / 255
+              check(f"size-{w}x{h}", ((t - m) / s)[None])
+          sys.exit(bad != 0)
+          PY
+          mkdir -p "$RUNNER_TEMP/out"
+          "$RUNNER_TEMP/v/bin/python" "$RUNNER_TEMP/ref.py" "$RUNNER_TEMP/model" target/release/examples/depth_dump "$RUNNER_TEMP/out"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: depth-pictures
+          path: ${{ runner.temp }}/out/*.png
