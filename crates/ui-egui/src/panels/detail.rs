@@ -210,10 +210,6 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         filmstrip(app, ui, Rect::from_min_max(pos2(full.left(), canvas.bottom()), full.max), full.height());
     }
     let Some(id) = app.session.active() else {
-        if app.ui.cancel_stale_grading_pick(&app.session) {
-            point_pick::forget_focus(ui);
-        }
-        look_ahead::clear(app);
         show_no_photo(app, ui, canvas);
         return;
     };
@@ -1815,6 +1811,10 @@ fn paint_badge(p: &egui::Painter, bg: Rect, g: std::sync::Arc<egui::Galley>) {
 
 /// No photo is active: the empty-library message if the library is empty, else "No photo selected".
 fn show_no_photo(app: &mut LightcraftApp, ui: &mut egui::Ui, canvas: Rect) {
+    if app.ui.cancel_stale_grading_pick(&app.session) {
+        point_pick::forget_focus(ui);
+    }
+    look_ahead::clear(app);
     // on the chosen Loupe Background, in text that reads on it
     let t = background_text(app, &Tokens::get(ui.ctx()));
     if super::empty_library::shown(&app.session) {
