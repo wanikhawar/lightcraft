@@ -790,9 +790,9 @@ pub struct UiState {
     /// the photo that applies to: not an edit, and forgotten on moving to another photo or quitting.
     #[serde(skip)]
     pub grading_hidden: Option<(lightcraft_catalog::PhotoId, [bool; 4])>,
-    /// The photo and wheel for the armed Color Grading eyedropper.
+    /// The library generation, photo and wheel for the armed Color Grading eyedropper.
     #[serde(skip)]
-    pub grading_pick_target: Option<(lightcraft_catalog::PhotoId, &'static str)>,
+    pub grading_pick_target: Option<(u64, lightcraft_catalog::PhotoId, &'static str)>,
     /// Active on-canvas tool: "", "brush", "linear", "radial", "wbPicker", "mixerPicker", "gradingPicker", "negBase", "negGray", "straighten", "remove",
     /// "lensBlurFocus" / "lensBlurBlur" (Lens Blur Brush Refinement, in the Edit panel).
     /// "draw:linear" / "draw:radial": picked, the next drag on the photo draws one ("draw:linear:subtract",

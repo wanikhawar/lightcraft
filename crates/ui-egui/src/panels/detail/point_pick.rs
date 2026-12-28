@@ -11,6 +11,41 @@
 //! Balance Selector with Close after a pick off stays armed after a pick, its cursor where it was.
 
 use super::{CanvasMap, LightcraftApp, Point, Pos2, Rect, json, pos2, vec2};
+use crate::state::{RightPanel, ViewMode};
+
+impl LightcraftApp {
+    /// Check even when no photo canvas is drawn. Commands can leave the context and return
+    /// before the next frame, and two libraries can have the same photo ID.
+    pub(crate) fn end_stale_grading_picker(&mut self) {
+        let armed = self.ui.tool == "gradingPicker";
+        if self.drawing_offscreen || (!armed && self.ui.grading_pick_target.is_none()) {
+            return;
+        }
+        let valid = self.ui.view == ViewMode::Detail
+            && !self.ui.fullscreen
+            && self.ui.slideshow.is_none()
+            && self.ui.right == RightPanel::Edit
+            && crate::docking::drawn_exposed(self, crate::docking::Panel::Tools)
+            && self.ui.section_open("color")
+            && self.ui.flyout_open("grading")
+            && self.ui.grading_pick_target.is_some_and(|(library, photo, wheel)| {
+                library == self.session.library_generation() && Some(photo) == self.session.active() && wheel == self.ui.grading_mode
+            });
+        if !valid {
+            if armed {
+                self.ui.tool.clear();
+            }
+            if let Some(ctx) = &self.egui_ctx {
+                forget_focus(ctx);
+                ctx.data_mut(|d| d.remove_temp::<(String, u8)>(retry_key()));
+                ctx.memory_mut(|m| m.surrender_focus(crate::canvas_keys::id(CURSOR_KEY)));
+            }
+        }
+        if !armed || !valid {
+            self.ui.grading_pick_target = None;
+        }
+    }
+}
 
 /// A point picker: the tool's name (`LightcraftApp::ui.tool`), the automation name of the button
 /// that focus returns to (`icon:<button>`), and what a screen reader calls its cursor (English key).
@@ -85,8 +120,9 @@ pub(super) fn cursor(app: &mut LightcraftApp, ui: &mut egui::Ui, map: &CanvasMap
         Some((dx, dy)) => ((x + dx).clamp(lo.0, hi.0), (y + dy).clamp(lo.1, hi.1)),
         None => (x, y),
     };
-    // after the move, so a move and Return in one frame pick where the cursor ends up
-    let at = screen(x, y);
+    // Pick where the cursor ends up even when a move and Return share a frame. Rebuilding
+    // the screen position from a fraction can round past the photo edge.
+    let at = visible.clamp(screen(x, y));
     crate::canvas_keys::show(ui, CURSOR_KEY, crate::i18n::tr(p.cursor), crate::canvas_keys::position_text(x, y), at);
     ui.data_mut(|d| d.insert_temp(key, (tool.to_string(), x, y)));
     if ui.memory(|m| m.has_focus(crate::canvas_keys::id(CURSOR_KEY))) {
@@ -126,9 +162,11 @@ pub(super) fn focused_point(ui: &egui::Ui, map: &CanvasMap) -> Option<(Pos2, (f6
 /// The photo's interaction ran for something other than a picker: forget the cursor's focus, so a
 /// picker that ended under another tool's overlay (Crop opened by R) does not move the focus when
 /// the Edit panel comes back.
-pub(super) fn forget_focus(ui: &egui::Ui) {
-    ui.data_mut(|d| d.remove_temp::<(String, f64, f64)>(place_key()));
-    ui.data_mut(|d| d.remove_temp::<String>(focused_key()));
+pub(super) fn forget_focus(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        d.remove_temp::<(String, f64, f64)>(place_key());
+        d.remove_temp::<String>(focused_key());
+    });
 }
 
 /// After the picker whose cursor had the focus has ended (a pick, or Escape), focus goes back to
@@ -194,7 +232,8 @@ pub(super) fn pick_at(app: &mut LightcraftApp, ui: &egui::Ui, map: &CanvasMap, q
             if !map.rect.contains(q) {
                 return;
             }
-            if let Some((photo, wheel)) = app.ui.grading_pick_target.take()
+            app.ui.tool.clear();
+            if let Some((_, photo, wheel)) = app.ui.grading_pick_target.take()
                 && app.session.active() == Some(photo)
             {
                 let n = map.norm(q);
@@ -208,7 +247,6 @@ pub(super) fn pick_at(app: &mut LightcraftApp, ui: &egui::Ui, map: &CanvasMap, q
                     Err(e) => app.toast_error(ui.ctx(), e),
                 }
             }
-            app.ui.tool.clear();
         }
         "pointColor" => {
             let n = map.norm(q);

@@ -209,6 +209,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     if show_film {
         filmstrip(app, ui, Rect::from_min_max(pos2(full.left(), canvas.bottom()), full.max), full.height());
     }
+    app.end_stale_grading_picker();
     let Some(id) = app.session.active() else {
         look_ahead::clear(app);
         show_no_photo(app, ui, canvas);
@@ -1271,23 +1272,12 @@ fn general_route(right: RightPanel, tool: &str) -> bool {
 /// Route the pointer to the right panel's tool on the photo, or to the general interactions.
 fn tool_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, tv: &ToolView, v: &Views) {
     let (map, d) = (tv.map, tv.d);
-    if app.ui.tool == "gradingPicker"
-        && (tv.right != RightPanel::Edit
-            || !app.ui.section_open("color")
-            || !app.ui.flyout_open("grading")
-            || app.ui.grading_pick_target != Some((tv.id, app.ui.grading_mode.as_str())))
-    {
-        app.ui.tool.clear();
-        app.ui.grading_pick_target = None;
-        point_pick::forget_focus(ui);
-        return;
-    }
     if !general_route(tv.right, &app.ui.tool) {
         // the Masking panel's eyedropper has ended: its button gets the focus back
         if tv.right == RightPanel::Masking {
             point_pick::restore_focus(app, ui);
         } else {
-            point_pick::forget_focus(ui);
+            point_pick::forget_focus(ui.ctx());
         }
     }
     if brush_drag(app, ui, resp, tv.right, map) {

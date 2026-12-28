@@ -231,6 +231,13 @@ fn the_grading_eyedropper_can_be_opened_and_used_by_keyboard() {
     tab_to_cursor(&mut h);
     assert_eq!(cursor_node(&h).unwrap().0, "Color Grading sample point");
     key(&mut h, "right", true);
+    let place = cursor_node(&h);
+    let histogram = !h.app.ui.histogram;
+    let r = h.request("ui.set", json!({"histogram": histogram}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    assert_eq!(h.app.ui.tool, "gradingPicker", "an unrelated setting leaves the eyedropper armed");
+    assert_eq!(cursor_node(&h), place, "the cursor keeps its position and focus");
     let point = cursor_at(&h);
     let before = develop(&h).grading;
     let undo = h.app.session.undo.len();
@@ -271,6 +278,74 @@ fn leaving_the_grading_target_or_pressing_escape_cancels_the_pick() {
     click_at(&mut h, center);
     assert_eq!(h.app.ui.tool, "");
     assert_eq!(develop(&h).grading, before);
+}
+
+#[test]
+fn deselecting_and_reselecting_between_frames_cancels_the_grading_pick() {
+    let mut h = grading_edit();
+    let photo = h.app.session.active().unwrap();
+    let before = develop(&h).grading;
+    arm_grading_with_mouse(&mut h);
+    tab_to_cursor(&mut h);
+    h.app.run("library.select", json!({"ids": []})).unwrap();
+    assert!(h.app.session.active().is_none());
+    assert!(h.app.ui.tool.is_empty());
+    h.app.run("library.select", json!({"ids": [photo]})).unwrap();
+    h.step();
+    assert!(cursor_node(&h).is_none());
+    let center = h.app.image_rect.unwrap().center();
+    click_at(&mut h, center);
+    assert_eq!(develop(&h).grading, before);
+}
+
+#[test]
+fn leaving_detail_via_ui_set_cancels_the_grading_pick() {
+    let mut h = grading_edit();
+    let before = develop(&h).grading;
+    arm_grading_with_mouse(&mut h);
+    for view in ["photoGrid", "detail"] {
+        let r = h.request("ui.set", json!({"view": view}), T);
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(h.app.ui.tool.is_empty(), "the picker is disarmed in {view}");
+    }
+    h.step();
+    assert!(cursor_node(&h).is_none());
+    let center = h.app.image_rect.unwrap().center();
+    click_at(&mut h, center);
+    assert_eq!(develop(&h).grading, before);
+}
+
+#[test]
+fn the_grading_pick_does_not_follow_a_photo_id_into_another_library() {
+    let mut h = grading_edit();
+    let photo = h.app.session.active();
+    arm_grading_with_mouse(&mut h);
+    h.app.session = lightcraft_engine::Session::with_demo();
+    assert_eq!(h.app.session.active(), photo, "the new library reuses the active photo ID");
+    let before = develop(&h).grading;
+    h.step();
+    assert!(h.app.ui.tool.is_empty());
+    assert!(cursor_node(&h).is_none());
+    let center = h.app.image_rect.unwrap().center();
+    click_at(&mut h, center);
+    assert_eq!(develop(&h).grading, before);
+}
+
+#[test]
+fn the_grading_cursor_picks_at_the_bottom_right_edge() {
+    let mut h = grading_edit();
+    arm_grading_with_mouse(&mut h);
+    tab_to_cursor(&mut h);
+    for direction in ["right", "down"] {
+        for _ in 0..(0.5 / BIG).ceil() as usize {
+            key(&mut h, direction, true);
+        }
+    }
+    assert_eq!(place(&h), (100, 100));
+    key(&mut h, "enter", false);
+    assert!(h.app.ui.tool.is_empty());
+    assert!(toast(&h).starts_with("Picked hue "));
+    assert_focus_on_button(&h, "Shadows Color");
 }
 
 #[test]

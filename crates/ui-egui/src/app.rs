@@ -478,6 +478,7 @@ impl LightcraftApp {
         // (seen before and after each command, so a selection changed and changed back between two
         // UI passes still counts as changed)
         self.selection_changes();
+        self.end_stale_grading_picker();
         self.check_face_editor();
         let mask = self.session.active_mask;
         let (photo, left_out) = self.masks_left_out();
@@ -508,6 +509,7 @@ impl LightcraftApp {
         self.ui.note_right();
         self.ui.note_grid();
         self.selection_changes();
+        self.end_stale_grading_picker();
         // A script can move to another photo and back before a single frame is drawn.
         self.ui.scope_region = self.ui.scope_region.for_session(&self.session);
         self.end_stale_mask_preview();
@@ -1500,6 +1502,7 @@ impl LightcraftApp {
         // (the offscreen frame of a screenshot draws a copy of the window's memory: a wheel
         // drag its pointer still holds is not its to end)
         if !self.drawing_offscreen {
+            self.end_stale_grading_picker();
             if ctx.will_discard() {
                 self.session.media.discard_full_source_frame();
             } else {

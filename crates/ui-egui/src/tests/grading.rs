@@ -90,8 +90,8 @@ fn each_single_wheel_has_a_color_swatch_and_a_preset_is_one_undo_step() {
     click(&mut h, "gradingColor:teal");
     assert_eq!(h.app.session.undo.len(), undo + 1);
     let (hue, sat) = wheel_value(&h, "global");
-    assert_ne!(hue, 20.0);
-    assert_ne!(sat, 10.0);
+    assert_eq!(hue, 180.0);
+    assert_eq!(sat, 60.0);
     assert_ne!(swatch_value(&h), before);
     h.app.run("edit.undo", json!({})).unwrap();
     h.step();
