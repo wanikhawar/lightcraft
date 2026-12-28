@@ -19,6 +19,8 @@ pub use craft_develop::finish::{
     sharpen_limit, sharpen_mask_weight, sharpen_term,
 };
 
+mod diagnostic_tone;
+
 #[inline]
 fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
@@ -913,7 +915,9 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
     let vig_fall = vig.as_ref().map(|v| VigFalloff::new(v, aspect));
     let vig_cols: Vec<f32> =
         vig_fall.as_ref().map_or_else(Vec::new, |f| (0..w).map(|x| f.axis((vx + x as f32 + 0.5) / vw * 2.0 - 1.0, true)).collect());
+    let tap = if !exact && stop == Stop::Output { diagnostic_tone::ToneTap::open(fp, w, h, "per-pixel-sdr") } else { None };
     for_rows(&mut out, w, |y, row| {
+        let mut tone_row = tap.as_ref().map(diagnostic_tone::ToneTap::row);
         let vig_row = vig_fall.as_ref().map_or(0.0, |f| f.axis((vy + y as f32 + 0.5) / vh * 2.0 - 1.0, false));
         // the crystal grain of the whole row at once when its pixels are axis-aligned
         let crystal_row = if GLOBAL_ONLY { Vec::new() } else { crystal_row(fp, y, row.len()) };
@@ -928,7 +932,7 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
             // Lightroom's chain (per channel, with its Highlights / Shadows)
             let mut d = match &fp.proraw {
                 Some(map) => proraw_tone(map, fp.lr_hs.as_ref(), c, base),
-                None => luminance_tone(fp, c, neutral_chroma),
+                None => diagnostic_tone::tone(fp, c, neutral_chroma, &mut tone_row),
             };
 
             // --- process V4: calibrated Contrast, Blacks (ProPhoto with the sRGB transfer)
@@ -1053,7 +1057,13 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
             };
             *px = store(vx_u + x, vy_u + y, warn.unwrap_or(e));
         }
+        if let (Some(tap), Some(row)) = (&tap, tone_row) {
+            tap.write_row(y, row);
+        }
     });
+    if let Some(tap) = tap {
+        tap.finish(fp);
+    }
     out
 }
 
@@ -1188,7 +1198,9 @@ fn finish_sdr_rows(p: &Prepared, fp: &FinishParams) -> Vec<[u8; 4]> {
     let lut = srgb_lut();
     let [vx, vy, _, _] = fp.view;
     let (vx, vy) = (vx.round() as usize, vy.round() as usize);
+    let tap = diagnostic_tone::ToneTap::open(fp, w, p.img.height, "global-sdr");
     for_rows(&mut out, w, |y, row| {
+        let mut tone_row = tap.as_ref().map(diagnostic_tone::ToneTap::row);
         let phase = &BAYER_F32[(vy + y) & 7];
         for (block, dst) in row.chunks_mut(32).enumerate() {
             let x0 = block * 32;
@@ -1219,7 +1231,7 @@ fn finish_sdr_rows(p: &Prepared, fp: &FinishParams) -> Vec<[u8; 4]> {
                 }
             }
             for c in &mut *lanes {
-                *c = luminance_tone(fp, *c, neutral);
+                *c = diagnostic_tone::tone(fp, *c, neutral, &mut tone_row);
             }
             if let Some(stage) = &fp.mixer_stage {
                 for c in &mut *lanes {
@@ -1240,7 +1252,13 @@ fn finish_sdr_rows(p: &Prepared, fp: &FinishParams) -> Vec<[u8; 4]> {
                 *o = [r, g, b, 255];
             }
         }
+        if let (Some(tap), Some(row)) = (&tap, tone_row) {
+            tap.write_row(y, row);
+        }
     });
+    if let Some(tap) = tap {
+        tap.finish(fp);
+    }
     out
 }
 
