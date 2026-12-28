@@ -404,7 +404,20 @@ wait and return the result (when built with the `sam` feature; the default CLI h
 which LightCraft estimates from the one picture with **Depth Anything V2 Small** (`crates/depth`, pure
 Rust on candle; on the GPU through Metal on macOS, otherwise on the CPU; cargo feature `depth`, on
 where `sam` is). The estimate is **relative** (nearer / farther, 0..1 across the photo), not a
-distance, and it can be wrong. There is no panel for it yet: use the commands below.
+distance, and it can be wrong.
+
+In **Masking**, choose **Depth** (or **Depth Range** under Add, Subtract or Intersect):
+
+1. The first time, LightCraft offers to download the model (Download the Depth Model?), with its
+   size, folder and licence. Nothing is downloaded until you choose **Download**; the download can
+   be cancelled and resumes later. When it is done, **Continue** goes on with your mask.
+2. The photo is analyzed once (**Analyzing depth…**, also in the activity list), then the mask appears.
+3. **Near** and **Far** set the nearest and farthest depth selected (0 is nearest, 100 farthest),
+   by slider or by dragging the two handles of the bar; **Smoothness** softens both ends.
+
+A Depth Range that was pasted, synced, imported or applied by a preset says that the photo has no
+depth map yet: **Analyze Depth** makes one. **Analyze Again** makes it anew. There is no view of
+the depth map itself; the mask overlay shows what the range selects.
 
 - **The model is optional** and not part of LightCraft: a 99 MB `model.safetensors`, published
   under the **Apache License 2.0** (<https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf>).
@@ -417,7 +430,7 @@ distance, and it can be wrong. There is no panel for it yet: use the commands be
   The model looks at the developed photo, uncropped and as you have turned it.
 - A Depth Range mask selects nothing on a photo without a map. Pasting, syncing or presets carry
   the mask, not the map, and nothing is analyzed by itself (the same for an imported Lightroom depth
-  range): run `depth.analyze` on the photo.
+  range): choose **Analyze Depth** in the panel, or run `depth.analyze` on the photo.
 
 | Command | Params | |
 |---|---|---|

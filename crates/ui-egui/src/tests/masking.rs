@@ -3310,8 +3310,9 @@ fn adding_a_gradient_to_a_brush_mask_disarms_the_brush() {
 /// disarms it, so that component's handles can be dragged (review of #3475).
 #[test]
 fn adding_a_component_disarms_the_tools_of_other_kinds() {
-    const KINDS: [&str; 10] = ["brush", "linear", "radial", "sky", "subject", "background", "luminanceRange", "colorRange", "object", "prompt"];
-    const AI: [&str; 5] = ["sky", "subject", "background", "object", "prompt"];
+    const KINDS: [&str; 11] =
+        ["brush", "linear", "radial", "sky", "subject", "background", "luminanceRange", "depthRange", "colorRange", "object", "prompt"];
+    const AI: [&str; 6] = ["sky", "subject", "background", "depthRange", "object", "prompt"];
     let mut h = detail("panel.masking");
     exec(&mut h, "mask.add", json!({"kind": "radial", "center": [0.3, 0.5], "rx": 0.1, "ry": 0.1}));
     for tool in ["colorRange", "brush", "object"] {

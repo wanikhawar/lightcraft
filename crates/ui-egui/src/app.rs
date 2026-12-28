@@ -1368,6 +1368,20 @@ impl LightcraftApp {
         if self.session.depth_maps.analyzing().is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
+        let depth_download = self.session.depth_maps.download_status();
+        if depth_download.running {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        if self.ui.depth_downloading && !depth_download.running {
+            self.ui.depth_downloading = false;
+            let open = matches!(self.ui.dialog, Some(state::Dialog::DepthModel { .. }));
+            match depth_download_ended(&depth_download) {
+                _ if open => {}
+                Some((text, true)) => self.toast_error(ctx, text),
+                Some((text, false)) => self.toast(ctx, text),
+                None => {}
+            }
+        }
         let seg = &self.session.segmenter;
         if seg.busy() || seg.pending_clicks().is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -1409,6 +1423,8 @@ impl LightcraftApp {
         let e = e.into();
         if lightcraft_engine::segment::Segmenter::AVAILABLE && e.kind == ErrorKind::ModelMissing(AiModel::Sam3) {
             self.offer_sam_download(then);
+        } else if lightcraft_engine::depth::DepthMaps::AVAILABLE && e.kind == ErrorKind::ModelMissing(AiModel::Depth) {
+            self.offer_depth_download(then);
         } else {
             self.toast_error(ctx, e.message);
         }
@@ -1418,6 +1434,13 @@ impl LightcraftApp {
     pub fn offer_sam_download(&mut self, then: Option<(&str, &str)>) {
         if self.ui.dialog.is_none() || matches!(self.ui.dialog, Some(state::Dialog::SamModel { .. })) {
             self.ui.dialog = Some(state::Dialog::SamModel { then: then.map(|(k, o)| (k.to_string(), o.to_string())), error: None });
+        }
+    }
+
+    /// Open the dialog offering the depth model download (never downloads by itself).
+    pub fn offer_depth_download(&mut self, then: Option<(&str, &str)>) {
+        if self.ui.dialog.is_none() || matches!(self.ui.dialog, Some(state::Dialog::DepthModel { .. })) {
+            self.ui.dialog = Some(state::Dialog::DepthModel { then: then.map(|(k, o)| (k.to_string(), o.to_string())), error: None });
         }
     }
 
@@ -1728,6 +1751,18 @@ pub(crate) fn sam_download_ended(download: &lightcraft_engine::segment::Download
         }
         Some(e) => Some((crate::i18n::tr_format!("The SAM 3 download failed: {e}", e = e), true)),
         None if download.finished => Some((crate::i18n::tr("The SAM 3 model is installed: Object and Describe masks are ready.").to_string(), true)),
+        None => None,
+    }
+}
+
+/// [`sam_download_ended`] for the depth model.
+pub(crate) fn depth_download_ended(download: &lightcraft_engine::segment::DownloadStatus) -> Option<(String, bool)> {
+    match &download.error {
+        Some(_) if download.cancelled => {
+            Some((crate::i18n::tr("Depth model download stopped: it resumes where it left off next time.").to_string(), false))
+        }
+        Some(e) => Some((crate::i18n::tr_format!("The depth model download failed: {e}", e = e), true)),
+        None if download.finished => Some((crate::i18n::tr("The depth model is installed: Depth Range masks are ready.").to_string(), true)),
         None => None,
     }
 }

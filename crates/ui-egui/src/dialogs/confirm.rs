@@ -121,6 +121,21 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<serde_jso
     .to_string())
 }
 
+/// The depth model dialog: download it, or, once it is installed, go on with what it was needed for.
+fn confirm_depth_model(app: &mut LightcraftApp, then: Option<&(String, String)>) -> Result<serde_json::Value, String> {
+    if app.session.depth_maps.installed() {
+        if let Some((kind, op)) = then {
+            crate::panels::masking::begin_depth(app, kind, op)?;
+        }
+        return Ok(serde_json::Value::Null);
+    }
+    let started = app.run("depth.model.download", json!({"acknowledged": true}));
+    if started.is_ok() {
+        app.ui.depth_downloading = true;
+    }
+    started
+}
+
 /// [`confirm_dialog`] in the library `dlg` was opened in.
 fn confirm_here(app: &mut LightcraftApp, dlg: &Dialog) -> Result<serde_json::Value, String> {
     match dlg {
@@ -155,6 +170,7 @@ fn confirm_here(app: &mut LightcraftApp, dlg: &Dialog) -> Result<serde_json::Val
             }
             r
         }
+        Dialog::DepthModel { then, .. } => confirm_depth_model(app, then.as_ref()),
         Dialog::NewAlbum { name, folder, parent, include_selected, ids } => {
             // (the photos a map pin's Create Album… gave, else the selection when included)
             let mut params = json!({"name": name, "folder": folder, "addSelected": !folder && *include_selected, "parent": parent});
