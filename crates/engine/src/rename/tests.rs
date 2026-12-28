@@ -1935,6 +1935,23 @@ fn a_move_does_not_wait_for_a_destination_spelling_it_does_not_use() {
 }
 
 #[test]
+fn a_packetless_photo_does_not_keep_the_departing_photos_stem_packet() {
+    use lightcraft_catalog::MediaKind::{Image, Raw};
+    let (root, mut s) =
+        generated_library("packetless-arrival", &[("a.jpg", "A", Some(Image)), ("b.dng", "B", Some(Raw)), ("b.xmp", "B edits", None)]);
+    s.xmp.naming = SidecarNaming::Stem;
+    let before = files_under(&root);
+    let path = |name: &str| Some(root.join(name).to_string_lossy().into_owned());
+    let plan = |id, from: &str, to: &str| RenamePlan { id, from: from.into(), to: to.into(), from_path: path(from), to_path: path(to) };
+    s.apply_rename_with(&RealFs, &[plan(1, "a.jpg", "b.jpg"), plan(2, "b.dng", "a.dng")]).unwrap();
+    assert!(!root.join("b.xmp").exists(), "the arriving JPEG must not inherit the RAW's edits");
+    assert_eq!(std::fs::read(root.join("a.xmp")).unwrap(), b"B edits");
+    s.execute("edit.undo", &serde_json::json!({})).unwrap();
+    assert_eq!(files_under(&root), before);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn an_identical_packet_must_wait_for_its_departing_owner() {
     use lightcraft_catalog::MediaKind::{Image, Raw};
     let (root, mut s) = generated_library(
@@ -2001,6 +2018,21 @@ fn undo_refuses_to_leave_the_packet_beside_a_stray_one() {
     s.execute("edit.undo", &serde_json::json!({})).unwrap();
     assert_eq!(files_under(&root), original);
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn undo_does_not_count_a_sibling_with_a_preferred_full_name_packet() {
+    use lightcraft_catalog::MediaKind::Image;
+    let (root, mut s) = generated_library("undo-sibling-with-own-packet", &[("a.tif", "photo", Some(Image)), ("a.xmp", "own edits", None)]);
+    s.xmp.naming = SidecarNaming::Full;
+    rename_one(&mut s, 1, "b");
+    for (name, bytes) in [("b.jpg", "sibling"), ("b.jpg.xmp", "sibling edits"), ("a.xmp", "stray edits")] {
+        std::fs::write(root.join(name), bytes).unwrap();
+    }
+    let before = files_under(&root);
+    assert!(s.execute("edit.undo", &serde_json::json!({})).is_err());
+    assert_eq!(files_under(&root), before);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// Issue #4718: the JPEG of a raw+JPEG pair, a sibling of its stem at the old name, is the only photo of its stem at the new
@@ -2108,7 +2140,24 @@ fn a_rejected_undo_returns_each_packet_to_its_photo() {
 }
 
 #[test]
-fn catalog_rejection_refuses_copy_removal_if_either_packet_changed_or_disappeared() {
+fn catalog_rejection_keeps_a_stem_packet_a_new_sibling_uses() {
+    let fs = FakeFs::new(false, &[("/p/a.jpg", "photo"), ("/p/a.xmp", "edits")]);
+    let path = |name: &str| Path::new("/p").join(name).to_string_lossy().into_owned();
+    let moves = [(path("a.jpg"), path("b.jpg"))];
+    let completed =
+        move_all_guarded(&fs, &moves, &StemShares::new(), &HashMap::new(), &HashSet::new(), OccupiedPackets::Refuse(SidecarNaming::Stem)).unwrap();
+    assert!(!fs.exists(Path::new(&path("a.xmp"))), "the original packet moved");
+    fs.files.borrow_mut().push((path("b.tif"), b"new sibling".to_vec()));
+
+    super::moves::reverse_completed(&fs, completed).unwrap();
+    assert!(fs.is_file(Path::new(&path("a.jpg"))) && !fs.exists(Path::new(&path("b.jpg"))));
+    for name in ["a.xmp", "b.xmp"] {
+        assert_eq!(fs.packet_version(Path::new(&path(name))).unwrap(), PacketVersion::of(b"edits"));
+    }
+}
+
+#[test]
+fn catalog_rejection_can_skip_removal_only_when_the_copy_is_missing_and_the_original_is_intact() {
     for (packet, missing) in [("a.xmp", false), ("b.xmp", false), ("a.xmp", true), ("b.xmp", true)] {
         let fs = FakeFs::new(false, &[("p/a.jpg", "photo"), ("p/a.tif", "sibling"), ("p/a.xmp", "original")]);
         let [from, to] = ["a.jpg", "b.jpg"].map(|name| Path::new("p").join(name).to_string_lossy().into_owned());
@@ -2130,7 +2179,16 @@ fn catalog_rejection_refuses_copy_removal_if_either_packet_changed_or_disappeare
         let source = Source::File { path: to.clone() };
         let rejected = s.commit("Rename", Op::SetFile { id, file_name: String::new(), source: source.clone() });
         assert!(matches!(rejected, Err(EngineError::Catalog(_))));
-        let error = s.move_back_after_rejection(&fs, completed, vec![(id, &to, "")], true).0.unwrap_err();
+        let result = s.move_back_after_rejection(&fs, completed, vec![(id, &to, "")], true).0;
+        if missing && packet == "b.xmp" {
+            result.unwrap();
+            assert_eq!(s.catalog.photo(id).unwrap().source, Source::File { path: moves[0].0.clone() });
+            assert!(fs.is_file(Path::new(&moves[0].0)) && !fs.exists(Path::new(&to)));
+            assert_eq!(fs.packet_version(Path::new("p/a.xmp")).unwrap(), PacketVersion::of(b"original"));
+            assert!(!fs.exists(&path), "the missing copy was not recreated");
+            continue;
+        }
+        let error = result.unwrap_err();
         let reason = if missing { "no such packet" } else { "changed" };
         assert!(error.message.contains(packet) && error.message.contains(reason), "{error:?}");
         assert_eq!(fs.listing(), before);

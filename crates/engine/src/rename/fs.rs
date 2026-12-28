@@ -389,12 +389,17 @@ impl<'a> ListedSources<'a> {
         }
     }
 
-    /// A shared packet is safe to leave only if another photo stays beside it.
-    pub(super) fn staying_photo(&self, path: &Path, leaving: &HashSet<&Path>) -> bool {
+    /// Whether a staying photo could read the stem packet.
+    pub(super) fn staying_photo(&self, path: &Path, naming: SidecarNaming, leaving: &HashSet<&Path>) -> bool {
         let (Some(dir), Some(stem)) = (path.parent(), path.file_stem()) else { return false };
         let stays = |name: &Path| {
             let photo = dir.join(name);
-            photo != path && !leaving.contains(photo.as_path()) && self.inner.is_file(&photo)
+            if photo == path || leaving.contains(photo.as_path()) || !self.inner.is_file(&photo) {
+                return false;
+            }
+            // A preferred full-name packet takes precedence over the stem packet.
+            let own = crate::sidecar::SidecarLookup { naming, owns_stem: false, region_frame: Default::default() };
+            naming != SidecarNaming::Full || !own.candidates(&photo.to_string_lossy()).any(|p| self.inner.is_file(&p))
         };
         if let Some(photos) = self.photos.borrow().get(dir) {
             return photos.get(stem.to_string_lossy().as_ref()).is_some_and(|names| names.iter().any(|n| stays(Path::new(n))));

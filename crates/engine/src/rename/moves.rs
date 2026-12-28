@@ -362,12 +362,13 @@ impl PacketGuard {
             }
             let shared = matches!(occupied, OccupiedPackets::RefuseUnlessCopied(_))
                 && matches!(share, StemShare::Alone | StemShare::DemotedAlone | StemShare::UncopiedAlone)
-                && ((target == SidecarNaming::Stem && fs.staying_photo(Path::new(to), leaving))
-                    || (*kind == SidecarNaming::Stem && fs.staying_photo(Path::new(from), leaving)));
-            if !shared && !identical(sc, &dst) {
+                && ((target == SidecarNaming::Stem && fs.staying_photo(Path::new(to), naming, leaving))
+                    || (*kind == SidecarNaming::Stem && fs.staying_photo(Path::new(from), naming, leaving)));
+            if shared {
+                self.allowed.push(dst);
+            } else if !identical(sc, &dst) {
                 return Some((sc.clone(), dst));
             }
-            self.allowed.push(dst);
         }
         None
     }
@@ -585,7 +586,8 @@ impl PacketOp {
         }
     }
 
-    fn apply(&self, fs: &dyn MoveFs, packets: &mut Vec<RetainedPacket>) -> std::result::Result<(), String> {
+    /// Whether an operation changed the disk and needs to be recorded for reversal.
+    fn apply(&self, fs: &dyn MoveFs, packets: &mut Vec<RetainedPacket>) -> std::result::Result<bool, String> {
         match self {
             Self::Transfer(m) => {
                 let aliases = packet_aliases(packets, fs, &m.from);
@@ -600,11 +602,16 @@ impl PacketOp {
                 if !packets.iter().any(|p| p.path == m.to && p.version == original.version) {
                     return Err(format!("cannot verify recorded XMP copy {}", m.to.display()));
                 }
+                if !fs.exists(&m.to) && fs.packet_version(&m.to).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                    original.validate(fs)?;
+                    packets.retain(|p| p.path != m.to);
+                    return Ok(false);
+                }
                 remove_copy(fs, original, &m.to)?;
                 packets.retain(|p| p.path != m.to);
             }
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -653,9 +660,24 @@ impl<'a> CompletedMove<'a> {
         let fail = |message| MoveError { message, moved: false, pending_sidecars: Vec::new() };
         move_photo_back(fs, from, to).map_err(fail)?;
         let mut reversed = CompletedSidecars { done: Vec::new(), packets };
-        let mut remaining = done.into_iter().rev().map(PacketOp::reversed);
+        let stem = crate::sidecar::sidecar_path(to, SidecarNaming::Stem);
+        let mut remaining = done.into_iter().rev().map(|op| {
+            let mut reverse = op.reversed();
+            // Another photo may have arrived after the forward move and now use the stem packet.
+            if let PacketOp::Transfer(m) = &mut reverse
+                && !m.copied
+                && !m.owned_stem
+                && m.from.with_extension("xmp") == stem
+                && !is_respelling(fs, &m.from, &m.to)
+                && fs.stem_sibling(&m.from).is_some_and(|name| fs.is_file(&m.from.with_file_name(name)))
+            {
+                m.copied = true;
+            }
+            reverse
+        });
         while let Some(op) = remaining.next() {
-            if let Err(mut message) = op.apply(fs, &mut reversed.packets) {
+            let result = op.apply(fs, &mut reversed.packets);
+            if let Err(mut message) = result {
                 // As for a forward move, put the photo back first. Its completed packet operations
                 // follow it only if it moved. Otherwise, retain the unfinished packet transfers.
                 let (moved, pending_sidecars) = match move_photo_back(fs, to, from) {
@@ -682,7 +704,9 @@ impl<'a> CompletedMove<'a> {
                 };
                 return Err(MoveError { message, moved, pending_sidecars });
             }
-            reversed.done.push(op);
+            if result == Ok(true) {
+                reversed.done.push(op);
+            }
         }
         Ok(Self { from: to, to: from, sidecars: reversed })
     }
@@ -801,6 +825,7 @@ pub(crate) fn move_all_guarded<'a>(
     // A full name for one photo can be the stem of another (b.jpg and b.jpg.dng).
     // Index actual packets, so either spelling waits for a move that vacates it.
     let mut departing = HashMap::<String, Vec<&Path>>::new();
+    let mut departing_stems = HashSet::new();
     // The names each move needs free, by its source path: it waits only for a move that vacates one of those.
     let mut wanted = HashMap::<&str, Vec<PathBuf>>::new();
     if guarded && moves.len() > 1 {
@@ -810,6 +835,9 @@ pub(crate) fn move_all_guarded<'a>(
                 let (_, dst) = sidecar_destination(to, decision, naming, upper);
                 let key = folded_path(&packet.to_string_lossy());
                 if key != folded_path(&dst.to_string_lossy()) {
+                    if naming == SidecarNaming::Stem {
+                        departing_stems.insert(key.clone());
+                    }
                     departing.entry(key).or_default().push(Path::new(from));
                 }
             }
@@ -822,9 +850,10 @@ pub(crate) fn move_all_guarded<'a>(
         if let Some(naming) = naming {
             for m in moves {
                 let mut names = wanted_destinations(fs, m, share(&m.0, &m.1), naming, arrives_owning.contains(&share_key(&m.0, &m.1)));
-                // (an arriving photo that would displace another's stem packet waits for its owner, with or without a packet)
-                if displaces.contains_key(&m.1) {
-                    names.push(crate::sidecar::sidecar_path(&m.1, SidecarNaming::Stem));
+                // Arriving before a departing stem packet can make its move copy it for the new sibling.
+                let stem = crate::sidecar::sidecar_path(&m.1, SidecarNaming::Stem);
+                if displaces.contains_key(&m.1) || departing_stems.contains(&folded_path(&stem.to_string_lossy())) {
+                    names.push(stem);
                 }
                 wanted.insert(m.0.as_str(), names);
             }
