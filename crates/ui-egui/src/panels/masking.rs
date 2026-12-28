@@ -254,7 +254,7 @@ fn creation_area(app: &mut LightcraftApp, ui: &mut egui::Ui, tiles: bool) {
 /// The grid of mask types: a choice makes that mask and closes the grid.
 fn create_tiles(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
-    let tiles: [(&str, &str); 10] = [
+    let tiles: [(&str, &str); 11] = [
         ("object", "Object"),
         ("prompt", "Describe"),
         ("subject", "Subject"),
@@ -264,9 +264,17 @@ fn create_tiles(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         ("linear", "Linear"),
         ("radial", "Radial"),
         ("luminanceRange", "Luminance"),
+        ("depthRange", "Depth"),
         ("colorRange", "Color"),
     ];
-    let tiles = if lightcraft_engine::segment::Segmenter::AVAILABLE { &tiles[..] } else { &tiles[2..] };
+    let tiles: Vec<(&str, &str)> = tiles
+        .into_iter()
+        .filter(|(kind, _)| match *kind {
+            "object" | "prompt" => lightcraft_engine::segment::Segmenter::AVAILABLE,
+            "depthRange" => lightcraft_engine::depth::DepthMaps::AVAILABLE,
+            _ => true,
+        })
+        .collect();
     // four 52 pt tiles a row when they and their labels fit, else fewer (wider for a long label)
     let widest = |size: f32| {
         let font = t.font(size);
@@ -276,15 +284,22 @@ fn create_tiles(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     egui::Grid::new("mask-tiles").spacing(vec2(TILE_GAP, TILE_GAP)).show(ui, |ui| {
         for (i, (kind, label)) in tiles.iter().enumerate() {
             let (_, r) = ui.allocate_space(vec2(tile, 52.0));
-            let resp = Hit::new(&format!("maskNew:{kind}"), crate::i18n::tr(label)).fill(Fill::new(t.inset, t.hover, 4.0)).show_at(ui, r);
-            paint(ui.painter(), Rect::from_center_size(r.center() - vec2(0.0, 7.0), vec2(20.0, 20.0)), kind_icon(kind), t.text_label);
+            // one analysis at a time: a Depth Range that would need another waits for it
+            let blocked = *kind == "depthRange" && depth_blocked(app);
+            let resp =
+                Hit::new(&format!("maskNew:{kind}"), crate::i18n::tr(label)).fill(Fill::new(t.inset, t.hover, 4.0)).enabled(!blocked).show_at(ui, r);
+            if blocked {
+                resp.response.clone().on_disabled_hover_text(crate::i18n::tr("Wait for the depth analysis to finish"));
+            }
+            let (ink, dim) = if blocked { (t.text_disabled, t.text_disabled) } else { (t.text_label, t.text_dim) };
+            paint(ui.painter(), Rect::from_center_size(r.center() - vec2(0.0, 7.0), vec2(20.0, 20.0)), kind_icon(kind), ink);
             // (cut short only in a panel too narrow for the label: the full name on hover)
             let label = crate::i18n::tr(label);
-            let g = one_line(ui.painter(), label, t.font(size), t.text_dim, tile - 2.0 * TILE_PAD);
+            let g = one_line(ui.painter(), label, t.font(size), dim, tile - 2.0 * TILE_PAD);
             let elided = g.elided;
             let at = pos2(r.center().x, r.bottom() - 9.0) - g.size() / 2.0;
             register(ui, format!("maskNewLabel:{kind}"), Rect::from_min_size(at, g.size()));
-            ui.painter().galley(at, g, t.text_dim);
+            ui.painter().galley(at, g, dim);
             let resp = if elided { resp.on_hover_text(label) } else { resp };
             if resp.clicked() {
                 create_mask(app, ui.ctx(), kind, resp.by_key());
@@ -328,6 +343,7 @@ fn create_mask(app: &mut LightcraftApp, ctx: &egui::Context, kind: &str, by_key:
         }
         "object" => start_object(app, ctx, "new"),
         "prompt" => start_describe(app, "new"),
+        "depthRange" => start_depth(app, ctx, "depthRange", "new"),
         "brush" => {
             let _ = app.run("tool.brush", json!({"new": true}));
         }
@@ -373,6 +389,8 @@ fn creation_status(app: &mut LightcraftApp, ui: &mut egui::Ui) -> bool {
     }
     // the model download, while its dialog is closed
     let download = seg.download_status();
+    let depth_download = app.session.depth_maps.download_status();
+    let analyzing_depth = app.session.depth_maps.analyzing().is_some();
     if download.running && app.ui.dialog.is_none() {
         shown = true;
         ui.add_space(gap.row);
@@ -382,6 +400,30 @@ fn creation_status(app: &mut LightcraftApp, ui: &mut egui::Ui) -> bool {
             sam_download_bar(ui, download.done, download.total, (ui.available_width() - details).max(96.0));
             if text_button_quiet(ui, "maskSamDetails", crate::i18n::tr("Details"), false).clicked() {
                 app.offer_sam_download(None);
+            }
+        });
+    }
+    if analyzing_depth {
+        shown = true;
+        ui.add_space(gap.row);
+        ui.horizontal_top(|ui| {
+            crate::progress::spinner(ui, 14.0);
+            let line = ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr("Analyzing depth…")).color(t.text_dim)).wrap());
+            if !measuring(ui) {
+                crate::widgets::announce_live(&line);
+            }
+        });
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    if depth_download.running && app.ui.dialog.is_none() {
+        shown = true;
+        ui.add_space(gap.row);
+        ui.horizontal(|ui| {
+            let details = ui.spacing().interact_size.x + 30.0;
+            let width = (ui.available_width() - details).max(96.0);
+            model_download_bar(ui, crate::i18n::tr("Depth model"), "maskDepthProgress", depth_download.done, depth_download.total, width);
+            if text_button_quiet(ui, "maskDepthDetails", crate::i18n::tr("Details"), false).clicked() {
+                app.offer_depth_download(None);
             }
         });
     }
@@ -1499,61 +1541,17 @@ fn range_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, shape
         MaskShape::LuminanceRange { lo, hi, lo_feather, hi_feather } => {
             ui.label(egui::RichText::new(crate::i18n::tr("Select Luminance Range")).color(t.text_dim).font(Tokens::role(ui, TypeRole::Label)));
             let (lo, hi) = (*lo, *hi);
-            let w = ui.available_width().min(240.0);
-            let (_, rect) = ui.allocate_space(vec2(w, 18.0));
-            let resp = Hit::new(&format!("lumRange:{comp}"), crate::i18n::tr("Select Luminance Range")).drag(true).show_at(ui, rect);
-            let p = ui.painter();
-            // dark → light ramp, the selected span outlined
-            let n = 24;
-            for k in 0..n {
-                let a = k as f32 / n as f32;
-                let r = Rect::from_min_max(
-                    pos2(rect.left() + a * w, rect.top() + 4.0),
-                    pos2(rect.left() + (a + 1.0 / n as f32) * w + 0.5, rect.bottom() - 4.0),
-                );
-                let g = (a * 255.0) as u8;
-                // data: the luminance the range selects
-                p.rect_filled(r, 0.0, egui::Color32::from_gray(g));
-            }
-            let x = |v: f64| rect.left() + v.clamp(0.0, 1.0) as f32 * w;
-            p.rect_stroke(
-                Rect::from_min_max(pos2(x(lo), rect.top() + 2.0), pos2(x(hi), rect.bottom() - 2.0)),
-                2.0,
-                Stroke::new(1.5, t.accent),
-                egui::StrokeKind::Middle,
-            );
-            for v in [lo, hi] {
-                p.circle_filled(pos2(x(v), rect.center().y), 5.0, t.photo_mark);
-                p.circle_stroke(pos2(x(v), rect.center().y), 5.0, Stroke::new(1.0, t.photo_shade));
-            }
-            // Choose at the press position, then keep that handle for the entire drag. Testing
-            // proximity on every frame can move the opposite endpoint after a fast/crossing drag.
-            let handle_id = resp.id.with("luminance-handle");
-            let nearer_low = |px: f32| (px - x(lo)).abs() <= (px - x(hi)).abs();
-            if resp.drag_started() {
-                if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
-                    ui.data_mut(|d| d.insert_temp(handle_id, nearer_low(origin.x)));
-                }
-                let _ = app.run("develop.beginInteraction", json!({"label": "Luminance Range"}));
-                ui.data_mut(|d| d.insert_temp(handle_id.with("begun"), true));
-            }
-            // (a drag's position is the framework's: egui drops its own drag when another button comes up)
-            if (resp.dragged() || resp.clicked())
-                && let Some(pos) = if resp.dragged() { resp.drag_pos() } else { resp.interact_pointer_pos() }
-            {
-                let v = (((pos.x - rect.left()) / w) as f64).clamp(0.0, 1.0);
-                let low =
-                    if resp.dragged() { ui.data(|d| d.get_temp::<bool>(handle_id)).unwrap_or_else(|| nearer_low(pos.x)) } else { nearer_low(pos.x) };
-                let (nlo, nhi) = if low { (v.min((hi - 0.01).max(0.0)), hi) } else { (lo, v.max((lo + 0.01).min(1.0))) };
+            // dark → light ramp; data: the luminance the range selects
+            let bar = RangeBar {
+                widget: format!("lumRange:{comp}"),
+                label: "Select Luminance Range",
+                undo: "Luminance Range",
+                gray: |a| (a * 255.0) as u8,
+                pointer_only: false,
+            };
+            range_bar(app, ui, bar, (lo, hi), |app, nlo, nhi| {
                 update(app, MaskShape::LuminanceRange { lo: nlo, hi: nhi, lo_feather: *lo_feather, hi_feather: *hi_feather });
-            }
-            if resp.drag_ended() && ui.data(|d| d.get_temp::<bool>(handle_id.with("begun"))).is_some() {
-                ui.data_mut(|d| {
-                    d.remove::<bool>(handle_id);
-                    d.remove::<bool>(handle_id.with("begun"));
-                });
-                let _ = app.run("develop.endInteraction", json!({}));
-            }
+            });
             // Smoothness: both falloffs at once
             let smooth = ControlSpec {
                 id: "smoothness",
@@ -1671,7 +1669,161 @@ fn range_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, shape
                 app.run("mask.update", json!({"component": comp, "shape": MaskShape::ColorRange { samples: samples.clone(), refine: v }}))
             });
         }
+        MaskShape::DepthRange { lo, hi, feather } => {
+            ui.label(egui::RichText::new(crate::i18n::tr("Select Depth Range")).color(t.text_dim).font(Tokens::role(ui, TypeRole::Label)));
+            depth_map_status(app, ui, comp);
+            let (lo, hi, feather) = (*lo, *hi, *feather);
+            // light → dark ramp: nearest on the left. The Near and Far sliders are its keyboard way.
+            let bar = RangeBar {
+                widget: format!("depthRange:{comp}"),
+                label: "Select Depth Range",
+                undo: "Depth Range",
+                gray: |a| ((1.0 - a) * 255.0) as u8,
+                pointer_only: true,
+            };
+            range_bar(app, ui, bar, (lo, hi), |app, nlo, nhi| update(app, MaskShape::DepthRange { lo: nlo, hi: nhi, feather }));
+            ui.allocate_ui(vec2(ui.available_width().min(240.0), ui.spacing().interact_size.y), |ui| {
+                ui.horizontal(|ui| {
+                    let small = |ui: &mut egui::Ui, text: &str| {
+                        ui.label(egui::RichText::new(text).color(t.text_dim).font(Tokens::role(ui, TypeRole::Caption)));
+                    };
+                    small(ui, crate::i18n::tr("Near"));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| small(ui, crate::i18n::tr("Far")));
+                });
+            });
+            // (shown within 0..100; a value outside it is only rewritten when its control is moved)
+            let percent = |v: f64| (v * 100.0).clamp(0.0, 100.0);
+            let spec = |id: &'static str, label: &'static str, default: f64| ControlSpec {
+                id,
+                label,
+                section: Section::Light,
+                min: 0.0,
+                max: 100.0,
+                default,
+                step: 1.0,
+                decimals: 0,
+                track: Track::Plain,
+            };
+            scalar(app, ui, comp, &spec("depthNear", "Near", 0.0), percent(lo), |app, v| {
+                let lo = (v / 100.0).min((hi - 0.01).max(0.0));
+                app.run("mask.update", json!({"component": comp, "shape": MaskShape::DepthRange { lo, hi, feather }}))
+            });
+            scalar(app, ui, comp, &spec("depthFar", "Far", 50.0), percent(hi), |app, v| {
+                let hi = (v / 100.0).max((lo + 0.01).min(1.0));
+                app.run("mask.update", json!({"component": comp, "shape": MaskShape::DepthRange { lo, hi, feather }}))
+            });
+            scalar(app, ui, comp, &spec("smoothness", "Smoothness", 10.0), percent(feather), |app, v| {
+                app.run("mask.update", json!({"component": comp, "shape": MaskShape::DepthRange { lo, hi, feather: v / 100.0 }}))
+            });
+        }
         _ => {}
+    }
+}
+
+/// The two-handle bar of a range component.
+struct RangeBar {
+    widget: String,
+    label: &'static str,
+    /// The undo step of a drag.
+    undo: &'static str,
+    /// The ramp's gray at `0..1` along the bar.
+    gray: fn(f32) -> u8,
+    /// No keyboard stop: other controls do the same from the keyboard.
+    pointer_only: bool,
+}
+
+/// Show `bar` with the range `lo..hi` outlined. A press or drag moves the nearer handle and calls `set` with the new
+/// range; a drag is one undo step.
+fn range_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, bar: RangeBar, (lo, hi): (f64, f64), set: impl FnOnce(&mut LightcraftApp, f64, f64)) {
+    let t = Tokens::get(ui.ctx());
+    let w = ui.available_width().min(240.0);
+    let (_, rect) = ui.allocate_space(vec2(w, 18.0));
+    let resp = Hit::new(&bar.widget, crate::i18n::tr(bar.label)).drag(true).pointer_only(bar.pointer_only).show_at(ui, rect);
+    let p = ui.painter();
+    let n = 24;
+    for k in 0..n {
+        let a = k as f32 / n as f32;
+        let r =
+            Rect::from_min_max(pos2(rect.left() + a * w, rect.top() + 4.0), pos2(rect.left() + (a + 1.0 / n as f32) * w + 0.5, rect.bottom() - 4.0));
+        p.rect_filled(r, 0.0, egui::Color32::from_gray((bar.gray)(a)));
+    }
+    let x = |v: f64| rect.left() + v.clamp(0.0, 1.0) as f32 * w;
+    p.rect_stroke(
+        Rect::from_min_max(pos2(x(lo), rect.top() + 2.0), pos2(x(hi), rect.bottom() - 2.0)),
+        2.0,
+        Stroke::new(1.5, t.accent),
+        egui::StrokeKind::Middle,
+    );
+    for v in [lo, hi] {
+        p.circle_filled(pos2(x(v), rect.center().y), 5.0, t.photo_mark);
+        p.circle_stroke(pos2(x(v), rect.center().y), 5.0, Stroke::new(1.0, t.photo_shade));
+    }
+    // Choose at the press position, then keep that handle for the entire drag. Testing
+    // proximity on every frame can move the opposite endpoint after a fast/crossing drag.
+    let handle_id = resp.id.with("range-handle");
+    let nearer_low = |px: f32| (px - x(lo)).abs() <= (px - x(hi)).abs();
+    if resp.drag_started() {
+        if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
+            ui.data_mut(|d| d.insert_temp(handle_id, nearer_low(origin.x)));
+        }
+        let _ = app.run("develop.beginInteraction", json!({"label": bar.undo}));
+        ui.data_mut(|d| d.insert_temp(handle_id.with("begun"), true));
+    }
+    // (a drag's position is the framework's: egui drops its own drag when another button comes up)
+    if (resp.dragged() || resp.clicked())
+        && let Some(pos) = if resp.dragged() { resp.drag_pos() } else { resp.interact_pointer_pos() }
+    {
+        let v = (((pos.x - rect.left()) / w) as f64).clamp(0.0, 1.0);
+        let low = if resp.dragged() { ui.data(|d| d.get_temp::<bool>(handle_id)).unwrap_or_else(|| nearer_low(pos.x)) } else { nearer_low(pos.x) };
+        let (nlo, nhi) = if low { (v.min((hi - 0.01).max(0.0)), hi) } else { (lo, v.max((lo + 0.01).min(1.0))) };
+        set(app, nlo, nhi);
+    }
+    if resp.drag_ended() && ui.data(|d| d.get_temp::<bool>(handle_id.with("begun"))).is_some() {
+        ui.data_mut(|d| {
+            d.remove::<bool>(handle_id);
+            d.remove::<bool>(handle_id.with("begun"));
+        });
+        let _ = app.run("develop.endInteraction", json!({}));
+    }
+}
+
+/// Above a Depth Range's controls: that the photo has no depth map yet, and the button that analyzes it (again).
+fn depth_map_status(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize) {
+    let t = Tokens::get(ui.ctx());
+    // (reading the map unpacks it: once per change, not once per frame)
+    let key = ui.scope_id().with("depth-map-present");
+    let of = (app.session.library_generation(), app.session.active(), app.session.catalog.revision);
+    let cached = ui.data(|d| d.get_temp::<((u64, Option<PhotoId>, u64), bool)>(key)).filter(|(at, _)| *at == of);
+    let has_map = match cached {
+        Some((_, has_map)) => has_map,
+        None => {
+            let has_map = has_depth_map(app);
+            ui.data_mut(|d| d.insert_temp(key, (of, has_map)));
+            has_map
+        }
+    };
+    if !has_map {
+        let text = crate::i18n::tr("This photo has no depth map yet, so this range selects nothing.");
+        let notice = ui.add(egui::Label::new(egui::RichText::new(text).color(t.text_label)).wrap());
+        if !measuring(ui) {
+            crate::widgets::announce_live(&notice);
+        }
+    }
+    if !lightcraft_engine::depth::DepthMaps::AVAILABLE {
+        return;
+    }
+    let analyzing = app.session.depth_maps.analyzing().is_some();
+    let clicked = ui
+        .add_enabled_ui(!analyzing, |ui| {
+            if has_map {
+                text_button_quiet(ui, &format!("depthAnalyzeAgain{comp}"), crate::i18n::tr("Analyze Again"), false).clicked()
+            } else {
+                crate::widgets::text_button(ui, &format!("depthAnalyze{comp}"), crate::i18n::tr("Analyze Depth"), false).clicked()
+            }
+        })
+        .inner;
+    if clicked && !measuring(ui) {
+        start_depth(app, ui.ctx(), if has_map { "reanalyze" } else { "analyze" }, "new");
     }
 }
 
@@ -1918,6 +2070,40 @@ pub(crate) fn begin_ai(app: &mut LightcraftApp, kind: &str, op: &str) -> Result<
     }
 }
 
+/// Whether the active photo has a depth map a Depth Range mask can select by.
+fn has_depth_map(app: &LightcraftApp) -> bool {
+    app.session.active().and_then(|id| app.session.develop_of(id)).is_some_and(|d| d.depth_map.as_ref().is_some_and(|m| m.depth().is_some()))
+}
+
+/// Whether a new Depth Range would need an analysis while one is running.
+fn depth_blocked(app: &LightcraftApp) -> bool {
+    app.session.depth_maps.analyzing().is_some() && !has_depth_map(app)
+}
+
+/// Run `kind` (`depthRange`: a new mask or a component combined by `op`; `analyze` / `reanalyze`:
+/// the photo's depth map).
+pub(crate) fn begin_depth(app: &mut LightcraftApp, kind: &str, op: &str) -> Result<serde_json::Value, String> {
+    let (command, params) = depth_command(kind, op);
+    app.run(command, params)
+}
+
+fn depth_command(kind: &str, op: &str) -> (&'static str, serde_json::Value) {
+    match kind {
+        "analyze" => ("depth.analyze", json!({})),
+        "reanalyze" => ("depth.analyze", json!({"force": true})),
+        _ if op == "new" => ("mask.add", json!({"kind": "depthRange"})),
+        _ => ("mask.addComponent", json!({"op": op, "kind": "depthRange"})),
+    }
+}
+
+/// [`begin_depth`] from the panel: without the model, its download is offered and this goes on after it.
+fn start_depth(app: &mut LightcraftApp, ctx: &egui::Context, kind: &str, op: &str) {
+    let (command, params) = depth_command(kind, op);
+    if let Err(e) = app.run_typed(command, params) {
+        app.ai_error(ctx, e, Some((kind, op)));
+    }
+}
+
 /// Open the Describe field (a new mask, or a component combined by `op`).
 pub(crate) fn start_describe(app: &mut LightcraftApp, op: &str) {
     if needs_model(app, "prompt", op) {
@@ -1929,12 +2115,17 @@ pub(crate) fn start_describe(app: &mut LightcraftApp, op: &str) {
 /// The SAM model's download, `width` wide. The label is a percentage once the size is known and
 /// just the model's name before, so the bar keeps its height and its accessible name.
 pub(crate) fn sam_download_bar(ui: &mut egui::Ui, done: u64, total: u64, width: f32) -> egui::Response {
+    model_download_bar(ui, "SAM 3", "maskSamProgress", done, total, width)
+}
+
+/// [`sam_download_bar`] for the model called `name` (already translated), registered as `widget`.
+fn model_download_bar(ui: &mut egui::Ui, name: &str, widget: &'static str, done: u64, total: u64, width: f32) -> egui::Response {
     let fraction = crate::progress::fraction_of(done, total);
     let label = match fraction {
-        Some(f) => format!("SAM 3: {} %", crate::progress::percent(f)),
-        None => "SAM 3".to_string(),
+        Some(f) => format!("{name}: {} %", crate::progress::percent(f)),
+        None => name.to_string(),
     };
-    crate::progress::Progress::new(fraction).label(label).width(width).widget("maskSamProgress").show(ui)
+    crate::progress::Progress::new(fraction).label(label).width(width).widget(widget).show(ui)
 }
 
 /// Whether the segmenter has work (loading, analyzing, a request, a detail pass running or waiting
@@ -2072,8 +2263,8 @@ fn opener_menu(
 /// rows from those of the other menus with the same `op`.
 fn component_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, op: &str, scope: impl std::hash::Hash + std::fmt::Debug + Copy) {
     // (whether the row ran, and whether a primary pointer click ran it)
-    let run = |ui: &mut egui::Ui, kind: &str, label: &str| -> (bool, bool) {
-        let enabled = ui.is_enabled();
+    let run = |ui: &mut egui::Ui, kind: &str, label: &str, allowed: bool| -> (bool, bool) {
+        let enabled = allowed && ui.is_enabled();
         let shown = MenuItem::new(label.to_owned()).id_salt(("mask-comp", scope, op, kind)).enabled(enabled).show(ui);
         if measuring(ui) {
             return (false, false);
@@ -2084,7 +2275,7 @@ fn component_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, op: &str, scope: i
         }
         (enabled && shown.ran, crate::widgets::pointer_clicked(&shown.response))
     };
-    let item = |ui: &mut egui::Ui, kind: &str, label: &str| run(ui, kind, label).0;
+    let item = |ui: &mut egui::Ui, kind: &str, label: &str| run(ui, kind, label, true).0;
     if lightcraft_engine::segment::Segmenter::AVAILABLE && item(ui, "object", crate::i18n::tr("Object")) {
         start_object(app, ui.ctx(), op);
     }
@@ -2098,14 +2289,21 @@ fn component_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, op: &str, scope: i
         ("sky", "Sky"),
         ("subject", "Subject"),
         ("luminanceRange", "Luminance Range"),
+        ("depthRange", "Depth Range"),
     ] {
         // painting only adds or erases
         if kind == "brush" && op == "intersect" {
             continue;
         }
-        let (ran, by_pointer) = run(ui, kind, menu_label(label));
+        if kind == "depthRange" && !lightcraft_engine::depth::DepthMaps::AVAILABLE {
+            continue;
+        }
+        let allowed = kind != "depthRange" || !depth_blocked(app);
+        let (ran, by_pointer) = run(ui, kind, menu_label(label), allowed);
         if ran {
-            if kind == "brush" {
+            if kind == "depthRange" {
+                start_depth(app, ui.ctx(), kind, op);
+            } else if kind == "brush" {
                 let _ = app.run("tool.brush", json!({"op": op}));
             } else if matches!(kind, "linear" | "radial") && by_pointer {
                 // drawn by dragging on the photo, as from Create New Mask

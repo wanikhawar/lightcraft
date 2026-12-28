@@ -411,6 +411,15 @@ pub enum Dialog {
         #[serde(default)]
         error: Option<String>,
     },
+    /// Depth Range masks need the depth model, which isn't installed: offer to download it (size,
+    /// licence, progress). `then`: what to do once it is there (`kind` depthRange|analyze|reanalyze,
+    /// `op` new|add|subtract|intersect).
+    DepthModel {
+        then: Option<(String, String)>,
+        /// Why the download couldn't start (shown in the dialog).
+        #[serde(default)]
+        error: Option<String>,
+    },
     /// The first launch offers the lens database (`crate::lens_db`): its size, Download or Not Now. `dir`: where it
     /// goes; `mirrors`: where it comes from.
     LensDatabase {

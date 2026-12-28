@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Depth Range masks
+- Masking has a new **Depth** tile, and **Depth Range** under Add, Subtract and Intersect: select the nearer or farther
+  parts of a photo with **Near**, **Far** and **Smoothness** (issue #3278). The depth is estimated from the photo by
+  Depth Anything V2 Small, a free download of about 99 MB (Apache License 2.0) that LightCraft asks about first. It is
+  a relative estimate, not a distance, and depth recorded by the camera isn't read.
+- Imported and pasted depth ranges select again once you choose **Analyze Depth**.
+
 ### Lens database profiles fill the frame
 - A lens database profile whose distortion correction stretches the frame past its edges (for example a zoom at its
   long end) now zooms the corrected photo in to fill the frame, as the cameras' own corrections do. It used to leave

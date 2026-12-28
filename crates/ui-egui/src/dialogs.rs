@@ -10,6 +10,7 @@ use craft::theme::TypeRole;
 
 mod confirm;
 mod cull;
+mod depth_model;
 pub(crate) mod export;
 mod frame;
 mod keyword_set;
@@ -20,6 +21,7 @@ mod save_effect;
 pub use confirm::confirm_dialog;
 pub(crate) use confirm::{album_entries, asked_in_another_library, prompted_in_another_library};
 pub use cull::{MAX_BURST_GAP, clamp_cull_burst, cull_params, fmt_gap, parse_gap};
+use depth_model::{depth_by_hand, depth_model_body};
 use export::group_checklist;
 pub(crate) use export::preset_lzw_note;
 pub(crate) use frame::field;
@@ -442,7 +444,7 @@ impl Footer {
     /// something), Move Files to Trash… (only in the Delete question) and the confirm (none when it has no label).
     fn of(app: &LightcraftApp, dlg: &Dialog) -> Footer {
         let informational = is_informational(dlg);
-        let sam = SamState::of(app);
+        let sam = ModelState::of(app, dlg);
         let primary = !informational && confirm_style(dlg) == ConfirmStyle::Primary;
         let mut footer = Footer { buttons: Vec::new(), copy: None, trash: None, ok: None, informational, primary };
         if !cfg!(target_arch = "wasm32")
@@ -984,6 +986,8 @@ fn dialog_title(app: &LightcraftApp, dlg: &Dialog) -> String {
         // (nothing to download from in this build: the dialog explains the manual install)
         Dialog::SamModel { .. } if sam_by_hand(&app.session.segmenter) => "Install the SAM 3 Model",
         Dialog::SamModel { .. } => "Download the SAM 3 Model?",
+        Dialog::DepthModel { .. } if depth_by_hand(&app.session.depth_maps) => "Install the Depth Model",
+        Dialog::DepthModel { .. } => "Download the Depth Model?",
         Dialog::About => "About LightCraft",
         Dialog::Shortcuts => "Keyboard Shortcuts",
         Dialog::ViewOptions => "View Options",
@@ -998,8 +1002,9 @@ fn is_informational(dlg: &Dialog) -> bool {
     unusable_model || matches!(dlg, Dialog::LightroomResult { first: None, .. }) || only_shows(dlg)
 }
 
-/// What the SAM 3 download looks like: installed, running, failed, and whether there is nowhere to download from.
-struct SamState {
+/// What the download of the model a dialog offers (SAM 3, or the depth model) looks like: installed, running, failed,
+/// and whether there is nowhere to download from.
+struct ModelState {
     installed: bool,
     running: bool,
     failed: bool,
@@ -1007,10 +1012,20 @@ struct SamState {
     by_hand: bool,
 }
 
-impl SamState {
-    fn of(app: &LightcraftApp) -> Self {
+impl ModelState {
+    fn of(app: &LightcraftApp, dlg: &Dialog) -> Self {
+        if matches!(dlg, Dialog::DepthModel { .. }) {
+            let depth = &app.session.depth_maps;
+            let download = depth.download_status();
+            return ModelState {
+                installed: depth.installed(),
+                running: download.running,
+                failed: download.error.is_some(),
+                by_hand: depth_by_hand(depth),
+            };
+        }
         let sam = &app.session.segmenter;
-        SamState {
+        ModelState {
             installed: sam.installed(),
             running: sam.download_status().running,
             failed: sam.download_status().error.is_some(),
@@ -1020,10 +1035,10 @@ impl SamState {
 }
 
 /// The label of a dialog's cancel button.
-fn cancel_label(app: &LightcraftApp, dlg: &Dialog, sam: &SamState) -> &'static str {
+fn cancel_label(app: &LightcraftApp, dlg: &Dialog, sam: &ModelState) -> &'static str {
     match dlg {
-        Dialog::SamModel { .. } if sam.running || sam.installed || sam.by_hand => "Close",
-        Dialog::SamModel { .. } | Dialog::LensDatabase { .. } => "Not Now",
+        Dialog::SamModel { .. } | Dialog::DepthModel { .. } if sam.running || sam.installed || sam.by_hand => "Close",
+        Dialog::SamModel { .. } | Dialog::DepthModel { .. } | Dialog::LensDatabase { .. } => "Not Now",
         Dialog::LightroomResult { .. } => "Close",
         // the Immich dialog's left button closes it once its import has run its course
         #[cfg(not(target_arch = "wasm32"))]
@@ -1033,13 +1048,13 @@ fn cancel_label(app: &LightcraftApp, dlg: &Dialog, sam: &SamState) -> &'static s
 }
 
 /// The label of a dialog's confirm button (empty: it has none).
-fn ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool, sam: &SamState) -> String {
+fn ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool, sam: &ModelState) -> String {
     match dlg {
         Dialog::Import { opts } => import_ok_label(opts),
         Dialog::Export { photos, .. } => {
             photos_ok_label("Export", photos.as_ref().map_or_else(|| app.session.selection.ids.len().max(1), |(_, ids)| ids.len()))
         }
-        Dialog::SamModel { .. } => sam_ok_label(dlg, sam).to_string(),
+        Dialog::SamModel { .. } | Dialog::DepthModel { .. } => model_ok_label(dlg, sam).to_string(),
         // the Immich dialog carries its own Import button (its grid selection is its input)
         #[cfg(not(target_arch = "wasm32"))]
         Dialog::Immich { .. } => String::new(),
@@ -1071,8 +1086,8 @@ fn import_ok_label(opts: &crate::import::ImportDialog) -> String {
 /// The confirm labels that are one fixed phrase.
 fn fixed_ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> &'static str {
     match dlg {
-        // worded with a count or by the SAM state: `ok_label` builds them
-        Dialog::Import { .. } | Dialog::Export { .. } | Dialog::SamModel { .. } => "",
+        // worded with a count or by the model's state: `ok_label` builds them
+        Dialog::Import { .. } | Dialog::Export { .. } | Dialog::SamModel { .. } | Dialog::DepthModel { .. } => "",
         // the Immich dialog's confirm label is its own Import button (`ok_label` says "")
         #[cfg(not(target_arch = "wasm32"))]
         Dialog::Immich { .. } => "",
@@ -1140,12 +1155,12 @@ fn fixed_ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> &'s
     }
 }
 
-/// The label of the SAM 3 dialog's confirm button.
-fn sam_ok_label(dlg: &Dialog, sam: &SamState) -> &'static str {
+/// The label of a model download dialog's confirm button.
+fn model_ok_label(dlg: &Dialog, model: &ModelState) -> &'static str {
     match dlg {
-        Dialog::SamModel { then: Some(_), .. } if sam.installed => "Continue",
-        Dialog::SamModel { .. } if sam.installed || sam.running || sam.by_hand => "",
-        Dialog::SamModel { error, .. } if error.is_some() || sam.failed => "Try Again",
+        Dialog::SamModel { then: Some(_), .. } | Dialog::DepthModel { then: Some(_), .. } if model.installed => "Continue",
+        Dialog::SamModel { .. } | Dialog::DepthModel { .. } if model.installed || model.running || model.by_hand => "",
+        Dialog::SamModel { error, .. } | Dialog::DepthModel { error, .. } if error.is_some() || model.failed => "Try Again",
         _ => "Download",
     }
 }
@@ -1234,8 +1249,8 @@ fn confirmed(app: &mut LightcraftApp, ctx: &egui::Context, dlg: &mut Dialog) -> 
         }
         // the SAM 3 dialog stays open to show the download (or why it can't start); a refused paste stays open too,
         // with its chosen groups for a retry (the command already shows its refusal)
-        Err(e) if matches!(dlg, Dialog::SamModel { .. } | Dialog::PasteSettings { .. }) => {
-            if let Dialog::SamModel { error, .. } = dlg {
+        Err(e) if matches!(dlg, Dialog::SamModel { .. } | Dialog::DepthModel { .. } | Dialog::PasteSettings { .. }) => {
+            if let Dialog::SamModel { error, .. } | Dialog::DepthModel { error, .. } = dlg {
                 *error = Some(e);
             }
         }
@@ -1286,7 +1301,7 @@ fn successful_confirmation(app: &mut LightcraftApp, ctx: &egui::Context, dlg: &m
             app.toast(ctx, text);
         }
         _ if keeps_open(app, dlg) => {
-            if let Dialog::SamModel { error, .. } = dlg {
+            if let Dialog::SamModel { error, .. } | Dialog::DepthModel { error, .. } = dlg {
                 *error = None;
             }
             return false;
@@ -1322,7 +1337,8 @@ fn prompt_verb(command: &str) -> &'static str {
 /// Whether a dialog stays open after its action succeeded (the SAM 3 dialog while the model
 /// downloads; the Immich dialog, which becomes a progress window).
 pub fn keeps_open(app: &LightcraftApp, dlg: &Dialog) -> bool {
-    let keep = matches!(dlg, Dialog::SamModel { .. }) && !app.session.segmenter.installed();
+    let keep = matches!(dlg, Dialog::SamModel { .. }) && !app.session.segmenter.installed()
+        || matches!(dlg, Dialog::DepthModel { .. }) && !app.session.depth_maps.installed();
     #[cfg(not(target_arch = "wasm32"))]
     let keep = keep || matches!(dlg, Dialog::Immich { .. });
     keep
@@ -2692,6 +2708,7 @@ fn dialog_content(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, body_m
         // scrolls: its tab bar stays put and its pages scroll by themselves)
         Dialog::Settings { tab } => crate::panels::settings::window(app, ui, tab, body_max),
         Dialog::SamModel { error, .. } => sam_model_body(app, ui, error.as_deref()),
+        Dialog::DepthModel { error, .. } => depth_model_body(app, ui, error.as_deref()),
         Dialog::KeywordTag { .. } => keyword_tag_body(app, ui, t, confirm, dlg),
         // Edit Keyword Set owns its framework dialog above, not this legacy body dispatcher.
         Dialog::KeywordSet { .. } => {}

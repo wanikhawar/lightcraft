@@ -155,6 +155,19 @@ fn confirm_here(app: &mut LightcraftApp, dlg: &Dialog) -> Result<serde_json::Val
             }
             r
         }
+        Dialog::DepthModel { then, .. } => {
+            if app.session.depth_maps.installed() {
+                if let Some((kind, op)) = then {
+                    crate::panels::masking::begin_depth(app, kind, op)?;
+                }
+                return Ok(serde_json::Value::Null);
+            }
+            let r = app.run("depth.model.download", json!({"acknowledged": true}));
+            if r.is_ok() {
+                app.ui.depth_downloading = true;
+            }
+            r
+        }
         Dialog::NewAlbum { name, folder, parent, include_selected, ids } => {
             // (the photos a map pin's Create Album… gave, else the selection when included)
             let mut params = json!({"name": name, "folder": folder, "addSelected": !folder && *include_selected, "parent": parent});

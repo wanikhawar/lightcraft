@@ -2,18 +2,18 @@ use super::{LightcraftApp, Tokens, json};
 use craft::ui::buttons::{Button, Link};
 use craft::ui::contract::{Props as _, Show as _};
 
-fn measuring(ui: &egui::Ui) -> bool {
+pub(super) fn measuring(ui: &egui::Ui) -> bool {
     ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx())
 }
 
-fn register(ui: &egui::Ui, id: &str, response: &egui::Response) {
+pub(super) fn register(ui: &egui::Ui, id: &str, response: &egui::Response) {
     if !measuring(ui) {
         crate::widgets::register_response(id, response.rect, response);
     }
 }
 
 /// The SDK owns activation; host services still own opening the browser.
-fn sam_link(ui: &mut egui::Ui, id: &str, label: &str, url: &str) -> bool {
+pub(super) fn sam_link(ui: &mut egui::Ui, id: &str, label: &str, url: &str) -> bool {
     // Do not set Link::url: that would also dispatch an SDK browser action.
     let shown = Link::new(crate::i18n::tr(label).to_owned()).id_salt(id).show(ui);
     let clicked = !measuring(ui) && shown.clicked();
@@ -22,7 +22,7 @@ fn sam_link(ui: &mut egui::Ui, id: &str, label: &str, url: &str) -> bool {
     clicked
 }
 
-fn sam_button(ui: &mut egui::Ui, id: &str, label: &str) -> bool {
+pub(super) fn sam_button(ui: &mut egui::Ui, id: &str, label: &str) -> bool {
     let shown = Button::new(crate::i18n::tr(label).to_owned()).id_salt(id).show(ui);
     register(ui, id, &shown.response);
     !measuring(ui) && shown.clicked()
@@ -32,13 +32,24 @@ fn sam_button(ui: &mut egui::Ui, id: &str, label: &str) -> bool {
 fn sam_download(ui: &mut egui::Ui, d: &lightcraft_engine::segment::DownloadStatus) -> bool {
     let gb = |b: u64| b as f64 / 1e9;
     let text = format!("{:.2} / {:.2} GB · {}", gb(d.done), gb(d.total), d.file);
+    model_download(ui, d, text, "progress:samDownload", "button:samCancel")
+}
+
+/// A model's download as `text` over its progress bar, with Cancel. Says whether Cancel was pressed.
+pub(super) fn model_download(
+    ui: &mut egui::Ui,
+    d: &lightcraft_engine::segment::DownloadStatus,
+    text: String,
+    progress_id: &'static str,
+    cancel_id: &str,
+) -> bool {
     // Keep the shared app progress renderer and its established automation/accessibility contract.
     let mut progress = crate::progress::Progress::new(crate::progress::fraction_of(d.done, d.total)).label(text);
     if !measuring(ui) {
-        progress = progress.widget("progress:samDownload");
+        progress = progress.widget(progress_id);
     }
     progress.show(ui);
-    let cancel = sam_button(ui, "button:samCancel", "Cancel Download");
+    let cancel = sam_button(ui, cancel_id, "Cancel Download");
     ui.label(
         egui::RichText::new(crate::i18n::tr("You can close this: the download continues, and resumes if interrupted."))
             .color(Tokens::get(ui.ctx()).text_dim),

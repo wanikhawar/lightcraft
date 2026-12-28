@@ -490,6 +490,7 @@ fn dialog_stays_open<T>(app: &LightcraftApp, d: &crate::state::Dialog, r: &Resul
                 d,
                 crate::state::Dialog::Import { .. }
                     | crate::state::Dialog::SamModel { .. }
+                    | crate::state::Dialog::DepthModel { .. }
                     | crate::state::Dialog::SmartRules { .. }
                     | crate::state::Dialog::SaveEffect { .. }
                     | crate::state::Dialog::CaptureTime { .. }

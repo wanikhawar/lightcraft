@@ -700,6 +700,9 @@ pub struct UiState {
     /// A SAM 3 download was started from the app (to report its end once).
     #[serde(skip)]
     pub sam_downloading: bool,
+    /// A depth model download was started from the app (to report its end once).
+    #[serde(skip)]
+    pub depth_downloading: bool,
     /// When to start the zoomed-in detail pass of an AI mask (app time) and which mask: set by
     /// each click or description, so the pass runs once the clicking stops (monotonic app time).
     #[serde(skip)]
@@ -1234,6 +1237,7 @@ impl Default for UiState {
             describe: None,
             detail_due: None,
             sam_downloading: false,
+            depth_downloading: false,
             renaming_component: None,
             quit: false,
             dragging_photos: None,
