@@ -1,0 +1,19 @@
+name: Generate draft mixer format 40 fixture
+on: [push]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p lightcraft-catalog write_this_formats_fixture -- --ignored
+      - uses: actions/upload-artifact@v4
+        with:
+          name: draft-mixer-v40
+          path: crates/catalog/src/fixtures/v40-catalog.*
+          if-no-files-found: error
+      - run: cargo test -p lightcraft-catalog masked_mixer
+      - run: cargo test -p lightcraft-catalog reserved_formats_are_refused_untouched
+      - run: cargo test -p lightcraft-catalog every_format_has_a_fixture_that_opens_as_it_was
