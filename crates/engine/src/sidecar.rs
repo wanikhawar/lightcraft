@@ -3,7 +3,7 @@
 //! **Write** ([`Session::save_sidecar`], `photo.saveMetadataToFile`, or automatically after every
 //! change when [`XmpPrefs::auto_write`] is on): rating, colour label, title, caption, copyright,
 //! creator, keywords, capture time and GPS in the standard namespaces, plus our complete develop
-//! settings (`lc:settings`, JSON), the pick/reject flag (`lc:flag`) and location
+//! settings (`lc:settings`, JSON, with the optional photo depth grid in `lcd:map`), the pick/reject flag (`lc:flag`) and location
 //! (`Iptc4xmpCore:Location` and `lc:location`), and, as the metadata policy allows, the film notes
 //! (`lc:filmStock`, `lc:filmCamera` and `lc:filmLens`).
 //! A sidecar is written only beside an original that is an existing file at an absolute path;
@@ -437,8 +437,14 @@ pub fn parse_sidecar_with(xmp: &str, target: crate::crs::Target, frame: lightcra
         out.label = Some(ColorLabel::parse(l.trim()));
         out.label_text = Some(l.trim().to_string());
     }
-    let full =
-        d.lc_settings.as_deref().and_then(|j| serde_json::from_str::<Value>(j).ok()).and_then(|v| DevelopSettings::from_untrusted_json(&v).ok());
+    let full = d.lc_settings.as_deref().and_then(|j| {
+        let value: Value = serde_json::from_str(j).ok()?;
+        let mut settings = DevelopSettings::from_untrusted_json(&value).ok()?;
+        if let Some(map) = d.properties.get("lcd:map").and_then(|v| v.first()).and_then(|v| serde_json::from_str(v).ok()) {
+            settings.depth_map = Some(map);
+        }
+        Some(settings)
+    });
     out.develop = match full {
         Some(mut s) => {
             out.warnings.extend(mask_curves::restore(&mut s, &d.properties));
@@ -651,7 +657,13 @@ pub fn merge_into(p: &mut Photo, sc: &SidecarData, luts: &[crate::cmd::lut_profi
 /// The develop half of [`merge_into`].
 fn merge_develop(p: &mut Photo, sc: &SidecarData, luts: &[crate::cmd::lut_profiles::LutProfile], now: &str) -> Merged {
     let mut develop = match resolved_develop(sc, luts).as_ref() {
-        Some(DevelopPatch::Full(s)) => (**s).clone(),
+        Some(DevelopPatch::Full(s)) => {
+            let mut settings = (**s).clone();
+            if settings.depth_map.is_none() {
+                settings.depth_map.clone_from(&p.develop.depth_map);
+            }
+            settings
+        }
         Some(DevelopPatch::Partial(v)) => {
             let mut v = v.clone();
             if let Some(f) = sc.frame {
@@ -1326,7 +1338,12 @@ pub fn sidecar_packet_with(
     if remove_location {
         (meta.sublocation, meta.city, meta.state, meta.country, meta.gps) = (None, None, None, None, None);
     }
-    let settings = serde_json::to_string(&*p.develop).unwrap_or_default();
+    let settings = if p.develop.depth_map.is_some() {
+        serde_json::to_string(&DevelopSettings { depth_map: None, ..(*p.develop).clone() })
+    } else {
+        serde_json::to_string(&*p.develop)
+    }
+    .unwrap_or_default();
     let flag = match p.flag {
         Flag::None => "none",
         Flag::Pick => "pick",
@@ -1346,7 +1363,14 @@ pub fn sidecar_packet_with(
             lc.push((key, value.as_str()));
         }
     }
-    mask_curves::with_copy(lightcraft_meta::write_xmp_lc(&meta, &lc), &p.develop)
+    let packet = mask_curves::with_copy(lightcraft_meta::write_xmp_lc(&meta, &lc), &p.develop);
+    if let Some(map) = &p.develop.depth_map
+        && let Ok(json) = serde_json::to_string(map)
+    {
+        let json = json.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        return with_property(packet, "lcd", lightcraft_meta::LC_DEPTH_NS, &format!("\n   <lcd:map>{json}</lcd:map>"));
+    }
+    packet
 }
 
 /// `packet` (a fresh sidecar packet from [`sidecar_packet_with`]) with `look` (a
@@ -1409,6 +1433,7 @@ pub const OWNED: &[&str] = &[
     "xmpRights:UsageTerms",
     "xmpRights:WebStatement",
     "lc:*",
+    "lcd:map",
     mask_curves::PROPERTY,
 ];
 
@@ -3027,6 +3052,24 @@ mod tests {
     fn naming() {
         assert_eq!(sidecar_path("/a/b/IMG_1.CR3", SidecarNaming::Stem), PathBuf::from("/a/b/IMG_1.xmp"));
         assert_eq!(sidecar_path("/a/b/IMG_1.CR3", SidecarNaming::Full), PathBuf::from("/a/b/IMG_1.CR3.xmp"));
+    }
+
+    #[test]
+    fn an_older_sidecar_writer_preserves_a_photo_depth_map() {
+        let mut original = photo();
+        let map = lightcraft_develop::SegMask::from_depth(4, &[0.5; 16]);
+        Arc::make_mut(&mut original.develop).depth_map = Some(map.clone());
+        let catalog = lightcraft_catalog::Catalog::new();
+        let old = sidecar_packet(&original, &catalog);
+        let mut older_edit = photo();
+        Arc::make_mut(&mut older_edit.develop).light.exposure = 1.5;
+        let fresh = sidecar_packet(&older_edit, &catalog);
+        let legacy_owned: Vec<_> = OWNED.iter().copied().filter(|p| *p != "lcd:map").collect();
+        let merged = lightcraft_meta::merge_xmp(&old, &fresh, lightcraft_meta::MergeRules { owned: &legacy_owned, ..Default::default() }).unwrap();
+        let read = parse_sidecar(&merged, crate::crs::Target::Rendered).unwrap();
+        assert!(merge_into(&mut older_edit, &read, &[], "now").develop);
+        assert_eq!(older_edit.develop.depth_map, Some(map));
+        assert_eq!(older_edit.develop.light.exposure, 1.5);
     }
 
     #[test]

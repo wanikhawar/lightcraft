@@ -36,10 +36,11 @@ What we write (standard namespaces, so other tools can read the metadata):
 | Pick / reject flag | `lc:flag` (`pick`, `reject`, `none`) |
 | Location | `Iptc4xmpCore:Location`, and `lc:location` (read only when the IPTC property is absent or blank) |
 | Film stock / film camera / film lens | `lc:filmStock` / `lc:filmCamera` / `lc:filmLens` (free text, written only when set) |
-| Develop settings | `lc:settings` — our complete `DevelopSettings` as JSON (exact round trip, incl. masks, spots, crop and the rendering process; settings without `process` are V1, see [process-versions.md](process-versions.md)) |
+| Develop settings | `lc:settings` — `DevelopSettings` as JSON (masks, spots, crop and the rendering process; settings without `process` are V1, see [process-versions.md](process-versions.md)) |
 | Masks' local Curves, a second copy | `lcKeep:maskCurves` (JSON, written only when a mask has a Curve; see *Older LightCraft versions* below) |
+| Photo depth grid | `lcd:map` (JSON, written only when the photo has a depth grid) |
 
-`lc:` is `http://ns.lightcraft.app/lc/1.0/`, `lcKeep:` is `http://ns.lightcraft.app/lc-keep/1.0/`.
+`lc:` is `http://ns.lightcraft.app/lc/1.0/`, `lcKeep:` is `http://ns.lightcraft.app/lc-keep/1.0/`, and `lcd:` is `http://ns.lightcraft.app/depth/1.0/`.
 
 The film fields record what exposed a scanned negative. No XMP, Exif or IPTC property for a film stock, or for the
 film camera and lens, is documented by the Exif specification or by ExifTool's tag lists, so they live in `lc:`
@@ -125,7 +126,7 @@ the only copy of those edits outside that application's catalog. Saving never dr
 - LightCraft **owns** the properties in the table above: `xmp:Rating`, `xmp:Label`, `dc:title`, `dc:description`,
   `dc:rights`, `dc:creator`, `dc:subject`, `lr:hierarchicalSubject`, `Iptc4xmpCore:Location`, `Iptc4xmpCore:AltTextAccessibility`,
   `Iptc4xmpCore:ExtDescrAccessibility`, `photoshop:City`/`State`/`Country`, `xmpRights:Marked`/`UsageTerms`/
-  `WebStatement`, everything in `lc:` and `lcKeep:maskCurves`. They are replaced on every save, and removed when
+  `WebStatement`, everything in `lc:`, `lcKeep:maskCurves`, and `lcd:map`. They are replaced on every save, and removed when
   LightCraft has no value (clearing a title in LightCraft clears it in the file). All of them are read back on import,
   so the library starts from what the sidecar said.
 - The **capture time** (`exif:DateTimeOriginal`, `photoshop:DateCreated`) and **GPS** (`exif:GPSLatitude`,
@@ -459,7 +460,7 @@ mask: `CorrectionName` → name, `CorrectionAmount` → Amount, inactive correct
 | `Mask/CircularGradient` (`Top/Left/Bottom/Right`, `Angle`, `Feather`, `Flipped`) | radial gradient | box fractions → long-edge radii (presets assume 3:2; sidecars use the photo's shape). `Flipped="true"` means effect inside: in `MaskGroupBasedCorrections` with `Version` 2 (what Lightroom writes for an ordinary radial) and in the legacy `CircularGradientBasedCorrections` Radial Filter, whose default (no `Flipped`) is outside. A `MaskGroupBasedCorrections` radial without `Version` is inside whatever `Flipped` says, and its `Feather` is halved (Lightroom rescales it that way when it upgrades one). Inverting is `MaskInverted` |
 | `Mask/Paint` (`Dabs` "d x y", `Radius`, `Flow`, `CenterWeight`, `MaskValue`) | brush | one brush component per correction; `MaskValue` ≤ 0 erases |
 | `Mask/Image` `MaskSubType` 1 / 2 | Subject / Sky | other AI selections are reported, not guessed |
-| `Mask/RangeMask` `Type` 2 / 3 (`LumRange`, `DepthRange`) | luminance / depth range | lightness converted to our range scale; a range at full strength at white (third `LumRange` value 1) stays open above our scene white; colour ranges are reported |
+| `Mask/RangeMask` `Type` 2 / 3 (`LumRange`, `DepthRange`) | luminance / depth range | lightness converted to our range scale; a range at full strength at white (third `LumRange` value 1) stays open above our scene white; colour ranges are reported. A depth range is kept with the mask and selects from the target photo’s depth map when available. Without a map, a depth range cannot add to the selection. An inverted component after the first removes the existing selection when subtracted and leaves it as it was when intersected |
 | `MaskBlendMode` 0 / 1 / 2, `MaskInverted` | add / subtract / intersect, invert | |
 
 Applying a preset adds its masks to the photo's own (masks the photo already has are not added twice), and the Amount

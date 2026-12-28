@@ -121,8 +121,9 @@ copies of the files beside the library, byte for byte:
   country code require a format 32 snapshot first; when that snapshot can't be written, setting a code (typed, pasted
   or from a metadata preset, at import too) is refused, so that later changes still save. Changes carrying a mask's
   Grain, section eyes or Point Color require a format 33 snapshot first. Changes carrying a Lens Blur bokeh shape other
-  than Circle don't wait for a format 35 snapshot: they are logged under a tag that older versions refuse. The date a
-  photo moved to Recently Deleted (format 36) doesn't wait either, and has no such tag: an older version replays the
+  than Circle don't wait for a format 35 snapshot: they are logged under a tag that older versions refuse, and so are
+  changes carrying a depth map (format 39). The date a photo moved to Recently Deleted (format 36)
+  doesn't wait either, and has no such tag: an older version replays the
   deletion and drops only the date, while a tag it refused would lock it out of the log after one deletion. Changes
   carrying a mask's Curve require a format 38 snapshot first. If an older snapshot or a replayed log
   record already contains enabled infrared settings, mask effects or mask Curves, or the snapshot
