@@ -46,7 +46,7 @@ every PR would edit and conflict on. A row marked ✅ that is wrong or incomplet
 | H. Crop & rotate (CROP) | 10 | 1 | 0 | 1 | 8/8 (100%) | 2/3 (67%) |
 | I. Remove / healing (REM) | 9 | 1 | 2 | 2 | 4/4 (100%) | 2/3 (67%) |
 | J. Red eye (EYE) | 2 | 0 | 0 | 0 | — | 1/1 (100%) |
-| K. Masking (MASK) | 14 | 7 | 4 | 0 | 7/8 (88%) | 6/7 (86%) |
+| K. Masking (MASK) | 14 | 8 | 3 | 0 | 7/8 (88%) | 6/7 (86%) |
 | L. Presets (PRE) | 6 | 0 | 1 | 1 | 2/2 (100%) | 2/2 (100%) |
 | M. Versions & history (VER) | 5 | 0 | 0 | 0 | 1/1 (100%) | 3/3 (100%) |
 | N. Copy / paste / sync (SYNC) | 5 | 0 | 0 | 0 | 3/3 (100%) | 1/1 (100%) |
@@ -63,11 +63,11 @@ every PR would edit and conflict on. A row marked ✅ that is wrong or incomplet
 | Y. Menus | 89 | 2 | 3 | 8 | 46/47 (98%) | 23/23 (100%) |
 | Z. Keyboard shortcuts (desktop) | 76 | 6 | 2 | 1 | 49/52 (94%) | 24/26 (92%) |
 | Lightroom Classic extras | 45 | 26 | 17 | 8 | — | 24/27 (89%) |
-| **Total** | 425 | 82 | 48 | 35 | 190/203 (94%) | 146/163 (90%) |
+| **Total** | 425 | 83 | 47 | 35 | 190/203 (94%) | 146/163 (90%) |
 
-Weighted completion (✅ = 1, 🟡 = ½, 🚫 left out): **84.0%** of 555 in-scope rows — P0 96.8% of 203 · P1 93.9% of 163 · P2 61.4% of 188.
+Weighted completion (✅ = 1, 🟡 = ½, 🚫 left out): **84.0%** of 555 in-scope rows — P0 96.8% of 203 · P1 93.9% of 163 · P2 61.7% of 188.
 
-Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md), computed from the `cmd:` references): **199 yes**, 0 no (window 0, os 0, engine-gap 0), 0 partial, 391 unknown of 590 rows.
+Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md), computed from the `cmd:` references): **200 yes**, 0 no (window 0, os 0, engine-gap 0), 0 partial, 390 unknown of 590 rows.
 <!-- /parity:summary -->
 
 ## Top gaps and shortcut notes
@@ -318,7 +318,7 @@ differences and missing bindings are in [ui-parity.md](ui-parity.md#shortcuts).
 | LR-MASK-RADIAL | Radial gradient | P0 | ✅ | `cmd:tool.radial`, `cmd:mask.update`, `crates/ui-egui/src/panels/detail.rs` | drag the selected ellipse's body or centre pin to move; edge grips resize, outer grip rotates; rotated and compound radial components, hidden pins, outside hit rejection and one-step undo tested; a pointer pick draws it by dragging on the photo, centred on the press (⇧ a circle, ⌥ from a corner), one undo step; by keyboard, R and `cmd:tool.radial` place it at once, and `{"draw": true, "op"?}` picks it for drawing |
 | LR-MASK-COLORRANGE | Colour range | P1 | ✅ | `cmd:mask.add` (`colorRange`), `cmd:mask.sampleColor`, `cmd:mask.update`, `crates/pipeline/src/lib.rs` (`color_range_sample`) | Color tile → click the photo to sample, or drag over an area to sample its colours (`color_range_sample_area`, up to 8 per drag; ⇧ adds, up to 64; samples taken in the space the mask compares in, respecting section eyes and the requested HDR/SDR rendition), Pick button, Refine slider; at most 64 samples (`MAX_COLOR_RANGE_SAMPLES`, render cost is pixels × samples) however the mask arrives: `mask.add` / `mask.update`, a sidecar's `lc:settings`, a preset, `develop.merge`, `render --settings` or the catalog and history keep the first 64 (issue #2556) |
 | LR-MASK-LUMRANGE | Luminance range | P1 | ✅ | `cmd:mask.add` (`luminanceRange`), `cmd:mask.update`, `crates/ui-egui/src/panels/masking.rs` (`range_controls`) | range bar with two handles (the pressed endpoint stays selected through fast/crossing drags; one undo step per drag), Smoothness, Show Luminance Map (B&W photo with the range tinted) |
-| LR-MASK-DEPTHRANGE | Depth range | P2 | ⬜ | | shape exists, needs depth data |
+| LR-MASK-DEPTHRANGE | Depth range | P2 | 🟡 | `cmd:mask.add` (`depthRange`), `cmd:mask.addComponent`, `cmd:mask.update`, `cmd:depth.analyze`, `cmd:depth.model.status`, `cmd:depth.model.download`, `cmd:depth.model.cancel`, `crates/engine/src/depth.rs`, `crates/depth`, `crates/pipeline/src/masks.rs` | engine only: no panel or download dialog yet. A range (lo / hi / feather) over a relative depth map estimated from the one photo with Depth Anything V2 Small (optional 99 MB download, Apache 2.0; CLI builds cannot analyze); not a distance; no depth from the camera file; pasted, synced or imported ranges select nothing until `depth.analyze` |
 | LR-MASK-COMBINE | Add / subtract / intersect | P0 | ✅ | `cmd:mask.addComponent`, `cmd:tool.brush` | Add/Subtract > Brush creates a component with the chosen operation; Erase removes paint within that brush component |
 | LR-MASK-INVERT | Invert | P0 | ✅ | `cmd:mask.invert` | |
 | LR-MASK-AMOUNT | Mask amount | P1 | ✅ | `cmd:mask.adjust` (`amount`), `crates/ui-egui/src/panels/masking.rs` | |
@@ -1293,6 +1293,7 @@ GPU equivalence covers V18, V26 and V28 in SDR and HDR.
 | 2026-10-28 | minor | LR-BEHAV-LOCALE: Settings ▸ General ▸ Language has a first choice, Sync with System, as Appearance has; it makes the language the system's preferred one (the browser's on the web) at once and at every start, where a chosen language was kept for good; stored as `followSystemLanguage` beside `language`, only while on; status unchanged (✅) |
 | 2026-11-17 | patch | LR-LIB-FOLDER: albums and folders mix when ordered by hand: an album can be dropped above a folder and a folder among albums (`album.reorder` takes a `before` of either kind); never-ordered folders still list first; status unchanged (✅) |
 | 2026-12-25 | minor | LRC-LIB-LIBFOLDERS, LRC-LIB-FOLDERS: a folder's context menu has one order in Folders and Local, in groups from the library (Synchronize Folder…, Locate Missing Files…, Find Missing Photos Here) through the disk (New Folder on Disk…, Rename Folder…, Move Folder To…, Move Selected Photos Here), Set Color Label and Show in Finder to removal last; what can't apply now is grayed out with the reason instead of left out (Move Selected Photos Here with nothing selected, Synchronize Folder… in Local with no library photo, Keep in Local on a place already kept, Remove from Local inside a place); Move Selected Photos Here is left out on a Folders row that holds other disks as well, since dropping photos on it is refused; a folder Show in Finder can't show says why, and a Local folder's Rename Folder… starts from the folder's own name on disk; status unchanged (✅) |
+| 2026-12-28 | minor | LR-MASK-DEPTHRANGE: ⬜ to 🟡: the engine estimates a depth map (`depth.analyze`, `depth.model.*`) and `mask.add` / `mask.addComponent` make depth ranges; no panel yet |
 
 ## External-profile correspondence geometry
 

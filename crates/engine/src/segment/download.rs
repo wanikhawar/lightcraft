@@ -6,6 +6,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+// (both re-export `lightcraft-fetch`, which the engine only has natively)
+#[cfg(not(feature = "sam"))]
+use lightcraft_depth::fetch::{self, Options, Progress};
+#[cfg(feature = "sam")]
 use lightcraft_segment::fetch::{self, Options, Progress};
 
 use crate::activity::{Activity, Cancel, Unit};
@@ -100,7 +104,8 @@ impl Downloader {
     }
 
     /// Start downloading `files` from `mirrors` into `dir` on a background thread, shown in the activity stack as
-    /// `name` (its ✕ cancels like [`Downloader::cancel`]). False when one is already running.
+    /// `name`, the model's, which also names the thread and the log lines (its ✕ cancels like [`Downloader::cancel`]).
+    /// False when one is already running.
     pub fn start(
         &self,
         files: &'static [fetch::FileSpec],
@@ -126,7 +131,8 @@ impl Downloader {
         task.detail(name);
         task.progress(0, s.total.load(Ordering::SeqCst));
         let guard = Running(s.clone());
-        let spawned = std::thread::Builder::new().name("sam3-download".into()).spawn(move || {
+        let model = name.to_string();
+        let spawned = std::thread::Builder::new().name(format!("{name}-download")).spawn(move || {
             let s = guard.0.clone();
             let mut last_file = String::new();
             let mut on_progress = |p: &Progress| {
@@ -144,14 +150,14 @@ impl Downloader {
             let error = match r {
                 Ok(Ok(())) => {
                     s.finished.store(true, Ordering::SeqCst);
-                    log::info!("SAM 3 model downloaded to {}", dir.display());
+                    log::info!("{model} model downloaded to {}", dir.display());
                     None
                 }
                 Ok(Err(e)) => Some(e.to_string()),
                 Err(_) => Some("the download failed unexpectedly".to_string()),
             };
             if let Some(e) = &error {
-                log::warn!("SAM 3 download: {e}");
+                log::warn!("{model} download: {e}");
             }
             let mut text = lock(&s.text);
             text.cancelled = cancelled;

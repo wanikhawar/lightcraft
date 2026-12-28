@@ -53,6 +53,7 @@ harfrust = { version = "0.16", default-features = false, features = ["std"] }
 unicode-normalization = "0.1"
 unicode-segmentation = "1.13"
 lightcraft-segment = { workspace = true, optional = true }
+lightcraft-depth = { workspace = true, optional = true }
 # capture-time parsing for face recognition; HTTP dates of map tiles (map/http_date.rs)
 chrono = { workspace = true }
 
@@ -77,6 +78,8 @@ craft-fonts-build = { workspace = true }
 [features]
 # AI masks with SAM 3 (Object / Describe). Off for the web and CLI builds.
 sam = ["dep:lightcraft-segment", "lightcraft-gpu/sam"]
+# Depth maps with Depth Anything V2 Small (Depth Range masks). Enabled where `sam` is.
+depth = ["dep:lightcraft-depth"]
 denoise = ["dep:lightcraft-denoise", "lightcraft-denoise/runtime", "lightcraft-gpu/denoise"]
 rawnind-model = ["denoise", "lightcraft-denoise/rawnind-model", "lightcraft-denoise-core/rawnind-model"]
 

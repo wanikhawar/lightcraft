@@ -36,6 +36,7 @@ pub mod crs;
 pub mod crs_masks;
 pub mod demo;
 pub mod denoise;
+pub mod depth;
 pub mod devices;
 pub mod disk_space;
 pub mod display;
@@ -895,6 +896,8 @@ pub struct Session {
     pub active_mask: Option<u32>,
     /// AI masks (SAM 3): the model and the last photo prepared for it.
     pub segmenter: segment::Segmenter,
+    /// Depth maps for Depth Range masks: the model, its download and the analysis in flight.
+    pub depth_maps: depth::DepthMaps,
     /// Selected spot (Remove panel), by index into the active photo's spots.
     pub active_spot: Option<usize>,
     /// The persistent library this session writes to (`None` = in-memory only).
@@ -1199,6 +1202,7 @@ impl Session {
             starting_waiting: false,
             active_mask: None,
             segmenter: segment::Segmenter::default(),
+            depth_maps: depth::DepthMaps::default(),
             active_spot: None,
             library: None,
             library_identity: Arc::new(()),

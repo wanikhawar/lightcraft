@@ -48,7 +48,7 @@ tempfile = "3"
 # on its own (`cargo test -p lightcraft-ui-egui`); a workspace test only passed by feature
 # unification with the desktop app's default `denoise` feature.
 # `sam` for the same reason: the paste tests expect the refusals and the queue of a build with AI masks.
-lightcraft-engine = { workspace = true, features = ["denoise", "sam"] }
+lightcraft-engine = { workspace = true, features = ["denoise", "sam", "depth"] }
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
 lightcraft-denoise = { workspace = true, features = ["runtime"] }
 lightcraft-codecs = { workspace = true }

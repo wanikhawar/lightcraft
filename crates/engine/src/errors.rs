@@ -13,6 +13,8 @@ pub enum AiModel {
     FaceDetector,
     /// SAM 3, behind Object and Describe masks (`segment.model.download`).
     Sam3,
+    /// Depth Anything V2 Small, behind depth maps for Depth Range masks (`depth.model.download`).
+    Depth,
 }
 
 /// The kind of an [`EngineError`] (or of an error a frontend raised itself: [`ErrorKind::Other`]).

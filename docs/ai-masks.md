@@ -398,6 +398,43 @@ selection); `mask.add {kind: "prompt"}` (and `kind: "sky"` when SAM 3 is availab
 something is found (or a message says nothing was). `lightcraft-cli` and the headless MCP server
 wait and return the result (when built with the `sam` feature; the default CLI has no AI masks).
 
+## Depth
+
+**Depth Range** masks select by how near or far things are. They need a **depth map** of the photo,
+which LightCraft estimates from the one picture with **Depth Anything V2 Small** (`crates/depth`, pure
+Rust on candle; on the GPU through Metal on macOS, otherwise on the CPU; cargo feature `depth`, on
+where `sam` is). The estimate is **relative** (nearer / farther, 0..1 across the photo), not a
+distance, and it can be wrong. There is no panel for it yet: use the commands below.
+
+- **The model is optional** and not part of LightCraft: a 99 MB `model.safetensors`, published
+  under the **Apache License 2.0** (<https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf>).
+  It is downloaded only when asked for with `acknowledged: true` (from
+  `LIGHTCRAFT_DEPTH_MIRRORS`, then the lines of `<config>/models/depth-mirrors.txt`, then the model's
+  own page; size and SHA-256 checked), or put the file in the folder yourself.
+- **Folder:** `<config>/models/depth-anything-v2-small`, or `LIGHTCRAFT_DEPTH_DIR`.
+- The map is stored with the photo's develop settings (256 × 256, in the source's orientation), so
+  previews and exports never need the model, and rotating, flipping or cropping keeps it in place.
+  The model looks at the developed photo, uncropped and as you have turned it.
+- A Depth Range mask selects nothing on a photo without a map. Pasting, syncing or presets carry
+  the mask, not the map, and nothing is analyzed by itself (the same for an imported Lightroom depth
+  range): run `depth.analyze` on the photo.
+
+| Command | Params | |
+|---|---|---|
+| `depth.analyze` | `{photo?, force?}` | estimate and keep the map, one undo step (nothing when there is one, unless `force`) → `{analyzed, photo}` |
+| `mask.add` | `{kind: "depthRange", lo?, hi?, feather?, name?}` | 0..1, 0 nearest (default 0, 0.5, 0.1; `lo` ≤ `hi`); without a map the photo is analyzed first, map and mask in one undo step |
+| `mask.addComponent` | `{op: add\|subtract\|intersect, kind: "depthRange", lo?, hi?, feather?}` | the same as a component |
+| `depth.model.status` | `{}` | `{available, installed, dir, busy, analyzing, sizeBytes, license, licenseUrl, mirrors, download}` |
+| `depth.model.download` | `{acknowledged: true}` | start the download in the background → `{started, installed, downloading}` |
+| `depth.model.cancel` | `{}` | stop it (it resumes next time) → `{cancelled}` |
+
+In the desktop app (and its control channel) an analysis runs in the background, shown in the
+activity list, and these commands return `{pending: true}`; one photo is analyzed at a time. A result
+for a photo or mask that was removed or changed meanwhile (or, for a mask, when another photo is
+shown) is dropped with a message. The CLI and the headless MCP server wait (when built with the
+`depth` feature; the default CLI cannot analyze). Without the model these fail with
+`ErrorKind::ModelMissing(Depth)` ("The depth model is not installed") and change nothing.
+
 ## Implementation notes
 
 - `crates/segment` ports the Hugging Face `transformers` implementation (Apache-2.0; see

@@ -1,8 +1,8 @@
 //! Masking and Remove (spot) commands on the active photo.
 
 use lightcraft_develop::{
-    BrushStroke, LocalAdjustments, MAX_COLOR_RANGE_SAMPLES, MAX_POINT_COLORS, MAX_RED_EYES, Mask, MaskComponent, MaskOp, MaskShape, PointColor,
-    RedEye, Spot, SpotMode,
+    BrushStroke, DevelopSettings, LocalAdjustments, MAX_COLOR_RANGE_SAMPLES, MAX_POINT_COLORS, MAX_RED_EYES, Mask, MaskComponent, MaskOp, MaskShape,
+    PointColor, RedEye, SegMask, Spot, SpotMode,
 };
 use lightcraft_geom::Point;
 use lightcraft_pipeline::Covered;
@@ -67,7 +67,9 @@ fn shape_from(kind: &str, p: &Value, c: &str) -> Result<MaskShape> {
         other => {
             return Err(bad(
                 c,
-                format!("unknown mask kind `{other}` (brush|linear|radial|sky|subject|background|luminanceRange|colorRange|object|prompt)"),
+                format!(
+                    "unknown mask kind `{other}` (brush|linear|radial|sky|subject|background|luminanceRange|colorRange|depthRange|object|prompt)"
+                ),
             ));
         }
     })
@@ -163,6 +165,84 @@ fn add_sam_subject(s: &mut Session, kind: &str, p: &Value, into: Option<(u32, Ma
     Ok(out)
 }
 
+/// A Depth Range mask or component to add, possibly once the photo's depth is analyzed.
+pub(crate) struct DepthMask {
+    /// For a component: the mask it goes into, with the components it had when asked.
+    into: Option<(u32, Vec<MaskComponent>)>,
+    op: MaskOp,
+    invert: bool,
+    name: Option<String>,
+    shape: MaskShape,
+}
+
+impl DepthMask {
+    pub(crate) fn command(&self) -> &'static str {
+        if self.into.is_some() { "mask.addComponent" } else { "mask.add" }
+    }
+
+    /// Whether the mask a component is for is still there with the same components.
+    pub(crate) fn target_unchanged(&self, d: &DevelopSettings) -> bool {
+        self.into.as_ref().is_none_or(|(id, components)| d.masks.iter().any(|m| m.id == *id && m.components == *components))
+    }
+}
+
+/// The `depthRange` shape of the params: finite numbers, held to 0..1, `lo` ≤ `hi`.
+fn depth_range(p: &Value, c: &str) -> Result<MaskShape> {
+    let number = |key: &str, default: f64| match p.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => v.as_f64().filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1.0)).ok_or_else(|| bad(c, format!("`{key}` must be a finite number"))),
+    };
+    let (lo, hi, feather) = (number("lo", 0.0)?, number("hi", 0.5)?, number("feather", 0.1)?);
+    if lo > hi {
+        return Err(bad(c, "`lo` must not be greater than `hi`"));
+    }
+    Ok(MaskShape::DepthRange { lo, hi, feather })
+}
+
+/// `mask.add` / `mask.addComponent` with `kind: "depthRange"`: at once when the photo has a
+/// depth map, else after it is analyzed (`Session::depth_analyze`).
+fn add_depth_range(s: &mut Session, p: &Value, into: Option<(u32, MaskOp)>, c: &str) -> Result<Value> {
+    let shape = depth_range(p, c)?;
+    let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
+    let d = s.develop_of(id).unwrap_or_default();
+    let mask = DepthMask {
+        into: into.and_then(|(mid, _)| d.masks.iter().find(|m| m.id == mid).map(|m| (mid, m.components.clone()))),
+        op: into.map_or(MaskOp::Add, |(_, op)| op),
+        // (`invert` is a component's: mask.add ignores it for every kind)
+        invert: into.is_some() && bool_or(p, "invert", false),
+        name: str_param(p, "name").map(str::to_string),
+        shape,
+    };
+    if d.depth_map.as_ref().is_some_and(|m| m.depth().is_some()) {
+        return put_depth_mask(s, None, mask);
+    }
+    s.depth_analyze(id, crate::depth::Want::Mask(Box::new(mask)))
+}
+
+/// Add `mask` to the active photo, keeping the depth map `map` with it in the same step.
+pub(crate) fn put_depth_mask(s: &mut Session, map: Option<SegMask>, mask: DepthMask) -> Result<Value> {
+    let c = mask.command();
+    let DepthMask { into, op, invert, name, shape } = mask;
+    let component = MaskComponent { name: None, op, invert, shape };
+    match into {
+        None => {
+            let next = s.active().and_then(|id| s.develop_of(id)).map(|d| d.next_mask_id()).unwrap_or(1);
+            let adjust = super::mask_effects::new_mask_adjust(s, "depthRange");
+            let name = name.unwrap_or_else(|| format!("Mask {next}"));
+            masks_edit_with(s, c, "Add Mask", map, |masks, active| {
+                masks.push(Mask { id: next, name, components: vec![component], adjust, ..Default::default() });
+                *active = Some(next);
+                Ok(())
+            })
+        }
+        Some((mid, _)) => masks_edit_with(s, c, "Edit Mask", map, |masks, _| {
+            let i = find(masks, mid, c)?;
+            masks[i].components.push(component);
+            Ok(())
+        }),
+    }
+}
+
 /// `[[x, y], …]` normalized points under `key`.
 fn points(p: &Value, key: &str) -> Vec<Point> {
     p.get(key)
@@ -256,8 +336,22 @@ pub(crate) fn clicks_of(include: &[Point], exclude: &[Point]) -> Vec<Click> {
 }
 
 fn masks_edit(s: &mut Session, c: &str, label: &str, f: impl FnOnce(&mut Vec<Mask>, &mut Option<u32>) -> Result<()>) -> Result<Value> {
+    masks_edit_with(s, c, label, None, f)
+}
+
+/// [`masks_edit`], keeping depth map `map` with the photo in the same step.
+fn masks_edit_with(
+    s: &mut Session,
+    c: &str,
+    label: &str,
+    map: Option<SegMask>,
+    f: impl FnOnce(&mut Vec<Mask>, &mut Option<u32>) -> Result<()>,
+) -> Result<Value> {
     let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
     let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+    if map.is_some() {
+        d.depth_map = map;
+    }
     let mut active = s.active_mask;
     // the Lens Blur focus follows its mask: a deleted one stops being the focus, so a new mask
     // that gets its id (the next id is the highest + 1) doesn't turn into it
@@ -369,10 +463,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create New Mask",
             [],
             None,
-            "{kind: brush|linear|radial|sky|subject|background|luminanceRange|colorRange|object|prompt, ...shape params (start/end, center/rx/ry/angle/feather, lo/hi…; object: points/exclude [[x,y],…]; prompt: text; sky/object/prompt: seg? a stored segmentation, no model needed), name?, interaction?: number} — sky uses SAM 3 when installed or configured remotely, otherwise legacy sky detection and the result has legacySky: true; subject / background (the same selection, inverted) find the photo's subject with SAM 3 as lensBlur.findSubject does (→ {pending, subject: camera|photo}), otherwise the legacy estimate and legacySubject: true; object/prompt need the model; in the app a text selection returns {pending} and the mask appears when found. → {activeMask, appliedMasks: [id], maxMasks}, as every mask edit that replies with activeMask: a photo's renders apply the adjustments of only its first maxMasks visible masks with components (fewer the larger the photo); appliedMasks lists those, also one whose selection is not made yet; while maxMasks is null (the photo's size is unknown) it lists every visible mask with components and says nothing about the limit; the limit is the export's, so the preview of a built-in demo photo, drawn afresh at its size, can apply a mask that is not listed",
+            "{kind: brush|linear|radial|sky|subject|background|luminanceRange|colorRange|depthRange|object|prompt, ...shape params (start/end, center/rx/ry/angle/feather, lo/hi…; object: points/exclude [[x,y],…]; prompt: text; sky/object/prompt: seg? a stored segmentation, no model needed), name?, interaction?: number} — sky uses SAM 3 when installed or configured remotely, otherwise legacy sky detection and the result has legacySky: true; subject / background (the same selection, inverted) find the photo's subject with SAM 3 as lensBlur.findSubject does (→ {pending, subject: camera|photo}), otherwise the legacy estimate and legacySubject: true; object/prompt need the model; in the app a text selection returns {pending} and the mask appears when found. → {activeMask, appliedMasks: [id], maxMasks}, as every mask edit that replies with activeMask: a photo's renders apply the adjustments of only its first maxMasks visible masks with components (fewer the larger the photo); appliedMasks lists those, also one whose selection is not made yet; while maxMasks is null (the photo's size is unknown) it lists every visible mask with components and says nothing about the limit; the limit is the export's, so the preview of a built-in demo photo, drawn afresh at its size, can apply a mask that is not listed; depthRange: lo?, hi?, feather? (0..1 of relative depth, 0 nearest; default 0, 0.5, 0.1) — without a depth map on the photo it is analyzed first (needs the depth model, depth.model.status), the map and the mask being one undo step; in the app that returns {pending}",
             has_active,
             |s, p| {
                 let kind = str_param(p, "kind").unwrap_or("radial").to_string();
+                if kind == "depthRange" {
+                    return add_depth_range(s, p, None, "mask.add");
+                }
                 if is_subject(&kind) && sam_available(s) {
                     return add_sam_subject(s, &kind, p, None, "mask.add");
                 }
@@ -422,6 +519,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 let id = s.active().ok_or_else(|| bad("mask.addComponent", "no active photo"))?;
                 if !s.develop_of(id).is_some_and(|d| d.masks.iter().any(|m| m.id == mid)) {
                     return Err(bad("mask.addComponent", format!("no mask {mid}")));
+                }
+                if kind == "depthRange" {
+                    return add_depth_range(s, p, Some((mid, op)), "mask.addComponent");
                 }
                 if is_subject(&kind) && sam_available(s) {
                     return add_sam_subject(s, &kind, p, Some((mid, op)), "mask.addComponent");
@@ -828,6 +928,68 @@ pub fn specs() -> Vec<CommandSpec> {
             "{} — stop the SAM 3 download (what has arrived is kept, and a new download resumes from it) → {cancelled}",
             super::always,
             |s, _| Ok(json!({"cancelled": s.segmenter.cancel_download()}))
+        ),
+        cmd!(
+            "depth.analyze",
+            "Analyze Depth",
+            [],
+            None,
+            "{photo?: id (default: the active photo), force?: bool} — estimate how near or far each part of the photo is (relative, not a distance) and keep the map with it, one undo step, for depthRange masks; nothing happens when it has a map already, unless `force`; needs the depth model (depth.model.status) → {analyzed, photo}; in the app {pending, photo}",
+            super::always,
+            |s, p| {
+                let c = "depth.analyze";
+                let id = match p.get("photo").filter(|v| !v.is_null()) {
+                    Some(v) => crate::PhotoId(v.as_u64().ok_or_else(|| bad(c, "`photo` must be a photo id"))?),
+                    None => s.active().ok_or_else(|| bad(c, "no active photo"))?,
+                };
+                let d = s.develop_of(id).ok_or_else(|| bad(c, "no such photo"))?;
+                if !bool_or(p, "force", false) && d.depth_map.as_ref().is_some_and(|m| m.depth().is_some()) {
+                    return Ok(json!({"analyzed": false, "photo": id.0}));
+                }
+                s.depth_analyze(id, crate::depth::Want::Map)
+            }
+        ),
+        cmd!(
+            query "depth.model.status",
+            "Depth Model Status",
+            [],
+            None,
+            "{} — whether this build can analyze depth, whether the model is installed (and where), analyzing now, and the download's progress → {available, installed, dir, busy, analyzing, sizeBytes, license, licenseUrl, mirrors, download: {running, done, total, file, error, cancelled, finished}}",
+            super::always,
+            |s, _| Ok(serde_json::to_value(s.depth_maps.status()).unwrap_or_default())
+        ),
+        cmd!(
+            query "depth.model.download",
+            "Download Depth Model",
+            [],
+            None,
+            "{acknowledged: true} — download the depth model (Depth Anything V2 Small, about 99 MB, Apache License 2.0) in the background; only after the user agreed to it. Watch depth.model.status; depth.model.cancel stops it (it resumes later) → {started, installed, downloading}",
+            super::always,
+            |s, p| {
+                let c = "depth.model.download";
+                if p.get("acknowledged").and_then(Value::as_bool) != Some(true) {
+                    return Err(bad(
+                        c,
+                        format!(
+                            "the depth model is a {} MB download under the {} ({}): pass `acknowledged: true` once the user has agreed to download it",
+                            crate::depth::MODEL_BYTES / 1_000_000,
+                            crate::depth::LICENSE_NAME,
+                            crate::depth::LICENSE_URL
+                        ),
+                    ));
+                }
+                let started = s.depth_maps.start_download(&s.activity).map_err(ai_err)?;
+                Ok(json!({"started": started, "installed": s.depth_maps.installed(), "downloading": s.depth_maps.download_status().running}))
+            }
+        ),
+        cmd!(
+            query "depth.model.cancel",
+            "Cancel Depth Model Download",
+            [],
+            None,
+            "{} — stop the depth model download (what has arrived is kept, and a new download resumes from it) → {cancelled}",
+            super::always,
+            |s, _| Ok(json!({"cancelled": s.depth_maps.cancel_download()}))
         ),
         cmd!(
             "mask.refine",

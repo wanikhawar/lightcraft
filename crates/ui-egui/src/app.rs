@@ -167,6 +167,7 @@ impl LightcraftApp {
     pub fn new(mut session: Session, services: Services) -> Self {
         // AI mask requests run on the model's worker; frames apply their results (never wait)
         session.segmenter.background = true;
+        session.depth_maps.background = true;
         Self {
             session,
             ui: UiState::default(),
@@ -1362,6 +1363,11 @@ impl LightcraftApp {
     fn ai_mask_detail(&mut self, ctx: &egui::Context, now: f64) {
         let polled = self.session.segment_poll();
         self.apply_ai_mask_results(ctx, now, polled);
+        let depth = self.session.depth_poll();
+        self.apply_ai_mask_results(ctx, now, depth);
+        if self.session.depth_maps.analyzing().is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         let seg = &self.session.segmenter;
         if seg.busy() || seg.pending_clicks().is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));

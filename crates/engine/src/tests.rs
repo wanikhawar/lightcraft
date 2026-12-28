@@ -25,6 +25,7 @@ mod custom_order;
 mod dcp;
 mod dcp_corpus;
 pub(crate) mod denoise;
+mod depth;
 mod export;
 mod face_models;
 #[cfg(not(target_arch = "wasm32"))]

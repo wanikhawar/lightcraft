@@ -40,7 +40,7 @@ impl Default for Headless {
             .with_default_face_models()
             .with_default_lens_database();
         session.load_immich();
-        Self::new(session.with_default_sam3_model().with_default_slide_templates())
+        Self::new(session.with_default_sam3_model().with_default_depth_model().with_default_slide_templates())
     }
 }
 
@@ -54,7 +54,7 @@ impl Headless {
         let mut session =
             Session::with_demo().with_fs().with_default_denoise_models().with_default_map_cache().with_system_clock().with_default_face_models();
         session.load_immich();
-        Self::new(session.with_default_sam3_model().with_default_slide_templates())
+        Self::new(session.with_default_sam3_model().with_default_depth_model().with_default_slide_templates())
     }
 
     fn photo_or_active(&self, p: &Value) -> Result<PhotoId, String> {

@@ -14,8 +14,9 @@
 //!
 //! Hosts that have a file system (the desktop app, the CLI, the MCP server) share these defaults so a model
 //! installed from one is there for the others. Nothing here is applied automatically: a [`Session`] has no
-//! face-, denoise- or SAM 3 model folder until a host asks for one ([`Session::with_default_face_models`],
-//! [`Session::with_default_denoise_models`], [`Session::with_default_sam3_model`]), so tests stay hermetic.
+//! face-, denoise-, SAM 3 or depth model folder until a host asks for one ([`Session::with_default_face_models`],
+//! [`Session::with_default_denoise_models`], [`Session::with_default_sam3_model`],
+//! [`Session::with_default_depth_model`]), so tests stay hermetic.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -232,7 +233,23 @@ fn sam3_dir(var: Option<std::ffi::OsString>, config: Option<PathBuf>) -> Option<
     var.filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| config.map(|d| d.join("models").join("sam3")))
 }
 
+/// Where the depth model is kept: `$LIGHTCRAFT_DEPTH_DIR` if set, else `<config>/models/depth-anything-v2-small`.
+pub fn default_depth_dir() -> Option<PathBuf> {
+    std::env::var_os("LIGHTCRAFT_DEPTH_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| config_dir().map(|d| d.join("models").join("depth-anything-v2-small")))
+}
+
 impl Session {
+    /// Look for the depth model in the shared default folder ([`default_depth_dir`]) and for the
+    /// user's download mirrors in `<config>/models/depth-mirrors.txt`.
+    pub fn with_default_depth_model(mut self) -> Self {
+        self.depth_maps.dir = default_depth_dir();
+        self.depth_maps.mirrors_file = config_dir().map(|d| d.join("models").join("depth-mirrors.txt"));
+        self
+    }
+
     /// Look for the SAM 3 model in the shared default folder ([`default_sam3_dir`]), for the user's
     /// download mirrors in `<config>/models/sam3-mirrors.txt` and for where it runs in
     /// `<config>/models/sam3-settings.json`.

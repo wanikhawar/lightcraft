@@ -6041,6 +6041,7 @@ dependencies = [
  "lightcraft-color",
  "lightcraft-denoise",
  "lightcraft-denoise-core",
+ "lightcraft-depth",
  "lightcraft-develop",
  "lightcraft-faces",
  "lightcraft-fetch",

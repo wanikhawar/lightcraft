@@ -27,6 +27,9 @@ ENVIRONMENT:
   LIGHTCRAFT_SAM3_DIR=DIR   the SAM 3 model for Object / Describe masks (default: <settings folder>/models/sam3;
                    optional: LightCraft offers to download it when first needed)
   LIGHTCRAFT_SAM3_MIRRORS=URL,…   where to download the SAM 3 model from (base URLs, tried in order)
+  LIGHTCRAFT_DEPTH_DIR=DIR   the depth model for Depth Range masks (default: <settings folder>/models/depth-anything-v2-small;
+                   optional, a 99 MB download)
+  LIGHTCRAFT_DEPTH_MIRRORS=URL,…   where to download the depth model from, tried before the model's own page
   LIGHTCRAFT_LOG=info|debug   more log detail from LightCraft itself (default: info from LightCraft, warnings
                    from other crates); else RUST_LOG=<env_logger directives>. Records go to stderr and to
                    <settings folder>/logs/lightcraft.log (previous runs: lightcraft.1.log, lightcraft.2.log)
