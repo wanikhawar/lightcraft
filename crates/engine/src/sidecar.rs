@@ -16,6 +16,9 @@
 //! `<name>.xmp.bak-<time>` (never overwritten), then replaced. Writes are atomic (temp file,
 //! fsync, rename).
 //!
+//! **Older versions** read `lc:settings` without the fields they don't know and replace it on their next save. A
+//! mask's local Curve is therefore also written where they keep it ([`mask_curves`]) and read back from there.
+//!
 //! **Shared names** (Stem naming): `IMG_0001.CR3` and `IMG_0001.JPG` would share `IMG_0001.xmp`.
 //! When two catalogued files map to one stem sidecar, it belongs to one of them (a raw first, then
 //! the first by file name — [`Session::sidecar_naming`]); the others use `<file>.xmp`
@@ -44,6 +47,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{EngineError, Result, Session};
+
+mod mask_curves;
 
 /// Sidecar file naming.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -441,7 +446,10 @@ pub fn parse_sidecar_with(xmp: &str, target: crate::crs::Target, frame: lightcra
         Some(settings)
     });
     out.develop = match full {
-        Some(s) => Some(DevelopPatch::Full(Box::new(s))),
+        Some(mut s) => {
+            out.warnings.extend(mask_curves::restore(&mut s, &d.properties));
+            Some(DevelopPatch::Full(Box::new(s)))
+        }
         None if crate::crs::has_adjustments(&d.properties) => {
             let (partial, unmapped) = crate::crs::to_partial_report(&d.properties, Some(&d.values), target, crate::crs_masks::DEFAULT_ASPECT);
             // Lightroom's default profiles are named by nearly every sidecar; our own starting look stands
@@ -1355,13 +1363,12 @@ pub fn sidecar_packet_with(
             lc.push((key, value.as_str()));
         }
     }
-    let mut packet = lightcraft_meta::write_xmp_lc(&meta, &lc);
+    let packet = mask_curves::with_copy(lightcraft_meta::write_xmp_lc(&meta, &lc), &p.develop);
     if let Some(map) = &p.develop.depth_map
         && let Ok(json) = serde_json::to_string(map)
-        && let Some(end) = packet.find("</rdf:Description>")
     {
         let json = json.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-        packet.insert_str(end, &format!("<lcd:map xmlns:lcd=\"{}\">{json}</lcd:map>\n  ", lightcraft_meta::LC_DEPTH_NS));
+        return with_property(packet, "lcd", lightcraft_meta::LC_DEPTH_NS, &format!("\n   <lcd:map>{json}</lcd:map>"));
     }
     packet
 }
@@ -1385,16 +1392,21 @@ pub fn with_look(packet: String, look: Option<&Value>) -> String {
         .map(|g| format!(r#"<crs:Group><rdf:Alt><rdf:li xml:lang="x-default">{}</rdf:li></rdf:Alt></crs:Group>"#, esc(g)))
         .unwrap_or_default();
     let element = format!("\n   <crs:Look><rdf:Description {attrs}>{group}</rdf:Description></crs:Look>");
-    // into the first description (the one a merge takes the photo's properties from), declaring the namespace
+    with_property(packet, "crs", lightcraft_meta::CRS_NS, &element)
+}
+
+/// `packet` with `element`, a property in the namespace `uri` written with `prefix`, in its first description (the one a
+/// merge takes the photo's properties from), which declares the namespace.
+fn with_property(packet: String, prefix: &str, uri: &str, element: &str) -> String {
     let Some(start) = packet.find("<rdf:Description") else { return packet };
     let Some(close) = packet.get(start..).and_then(|t| t.find('>')).map(|i| start + i) else { return packet };
     let self_closing = packet.get(..close).is_some_and(|h| h.ends_with('/'));
     let head_end = if self_closing { close - 1 } else { close };
     let (Some(head), Some(tail)) = (packet.get(..head_end), packet.get(close + 1..)) else { return packet };
-    let ns = if head.get(start..).is_some_and(|t| t.contains("xmlns:crs=")) {
+    let ns = if head.get(start..).is_some_and(|t| t.contains(&format!("xmlns:{prefix}="))) {
         String::new()
     } else {
-        format!("\n    xmlns:crs=\"{}\"", lightcraft_meta::CRS_NS)
+        format!("\n    xmlns:{prefix}=\"{uri}\"")
     };
     if self_closing { format!("{head}{ns}>{element}\n  </rdf:Description>{tail}") } else { format!("{head}{ns}>{element}{tail}") }
 }
@@ -1422,6 +1434,7 @@ pub const OWNED: &[&str] = &[
     "xmpRights:WebStatement",
     "lc:*",
     "lcd:map",
+    mask_curves::PROPERTY,
 ];
 
 /// Properties replaced only when LightCraft has a value (capture time; GPS, which a sidecar
