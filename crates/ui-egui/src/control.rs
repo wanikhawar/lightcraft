@@ -4,7 +4,8 @@
 //! - `engine.execute {command, params}` / `ui.menu.invoke`: run any engine or UI command
 //! - `engine.executeWithFileTypes {command, params}`: `engine.execute` for a catalog import with
 //!   `fileTypes` or an inspection with `typesOnly` (an older app refuses it instead of ignoring them)
-//! - `engine.executeWithMigrationPreview {command, params}`: preview a catalog import without changing the library
+//! - `engine.executeWithMigrationPreview {command, params}`: start a catalog migration preview
+//! - `engine.executeWithMigrationCheckId {command, params}`: query or cancel the identified preview
 //! - `engine.executeWithColorArea {command, params}`: `engine.execute` for `mask.sampleColor` with an
 //!   opposite corner `x2` / `y2` (an older app refuses it instead of sampling the first corner alone)
 //! - `engine.executeWithClippingEnd {command, params}`: `engine.execute` for `view.clipping` with `which`
@@ -475,6 +476,9 @@ fn command_request(req: &ControlRequest) -> Result<(&str, Value), &'static str> 
     if req.method == "engine.executeWithMigrationPreview" && (id != "library.inspectLightroom" || params.get("migrationPreview").is_none()) {
         return Err("expected library.inspectLightroom with migrationPreview");
     }
+    if req.method == "engine.executeWithMigrationCheckId" && (id != "library.inspectLightroom" || params.get("checkId").is_none()) {
+        return Err("expected library.inspectLightroom with checkId");
+    }
     if req.method == "engine.executeWithColorArea" {
         let corner = ["x2", "y2"].iter().any(|k| params.get(k).is_some_and(|v| !v.is_null()));
         if id != "mask.sampleColor" || !corner {
@@ -746,6 +750,7 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
         | "command"
         | "engine.executeWithFileTypes"
         | "engine.executeWithMigrationPreview"
+        | "engine.executeWithMigrationCheckId"
         | "engine.executeWithTrash"
         | "engine.executeWithColorArea"
         | "engine.executeWithClippingEnd" => execute(app, ctx, req),

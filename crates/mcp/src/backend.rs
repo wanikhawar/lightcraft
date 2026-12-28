@@ -190,7 +190,10 @@ pub(crate) fn desktop_method<'a>(method: &'a str, request: &Value) -> &'a str {
         match id {
             Some("library.emptyRecentlyDeleted") if options["files"] == "trash" => return "engine.executeWithTrash",
             Some("library.importLightroom" | "file.importLightroom") if options.get("fileTypes").is_some() => return "engine.executeWithFileTypes",
-            Some("library.inspectLightroom") if options.get("migrationPreview").is_some() => return "engine.executeWithMigrationPreview",
+            Some("library.inspectLightroom") if options.get("checkId").is_some() => return "engine.executeWithMigrationCheckId",
+            Some("library.inspectLightroom") if options.get("migrationPreview").is_some_and(|v| v.as_bool() != Some(false)) => {
+                return "engine.executeWithMigrationPreview";
+            }
             Some("library.inspectLightroom") if options.get("typesOnly").is_some() => return "engine.executeWithFileTypes",
             // an older app samples the first corner alone and answers success
             Some("mask.sampleColor") if ["x2", "y2"].iter().any(|k| options.get(k).is_some_and(|v| !v.is_null())) => {
@@ -314,6 +317,7 @@ mod tests {
             ("ui.menu.invoke", "file.importLightroom", json!({"path":"filtered", "fileTypes":["psd"]})),
             ("command", "library.inspectLightroom", json!({"path":"count", "typesOnly":true})),
             ("command", "library.inspectLightroom", json!({"path":"preview", "migrationPreview":true, "typesOnly":false})),
+            ("command", "library.inspectLightroom", json!({"checkId":"expired", "migrationPreview":true, "status":true, "cancel":true})),
             ("engine.execute", "view.clipping", json!({"which":"shadows"})),
             ("ui.menu.invoke", "view.clipping", json!({"which":"highlights"})),
             ("command", "view.clipping", json!({"which":"nothing"})),
@@ -321,11 +325,18 @@ mod tests {
             assert!(remote.call(method, json!({"command":command,"params":options})).is_err());
         }
         remote.call("engine.execute", json!({"command":"library.importLightroom","params":{"path":"all"}})).unwrap();
+        remote.call("engine.execute", json!({"command":"library.inspectLightroom","params":{"path":"inspect","migrationPreview":false}})).unwrap();
         // both ends together, with no end or a null one, is as it was
         remote.call("engine.execute", json!({"command":"view.clipping","params":{"which":null}})).unwrap();
         remote.call("engine.execute", json!({"command":"view.clipping"})).unwrap();
         drop(remote);
-        assert_eq!(worker.join().unwrap(), [json!("all"), Value::Null, Value::Null]);
+        assert_eq!(worker.join().unwrap(), [json!("all"), json!("inspect"), Value::Null, Value::Null]);
+    }
+
+    #[test]
+    fn scoped_cancel_uses_a_method_that_older_preview_hosts_cannot_accept() {
+        let request = json!({"command":"library.inspectLightroom","params":{"checkId":"check-1","migrationPreview":true,"cancel":true}});
+        assert_eq!(desktop_method("engine.execute", &request), "engine.executeWithMigrationCheckId");
     }
 
     #[test]

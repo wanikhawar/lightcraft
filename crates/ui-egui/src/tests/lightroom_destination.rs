@@ -210,7 +210,8 @@ fn failed_file_type_inspection_leaves_the_library_and_destination_untouched() {
     h.step();
     click(&mut h, "button:lightroomFileTypes");
     let report = import_ends(&mut h, &f.lrcat);
-    assert!(report["error"].is_string());
+    let error = report["error"].as_str().expect("the read failure must be reported");
+    assert!(error.contains("SQLite") && !error.contains("invalid parameters"), "{error}");
     h.step();
     click(&mut h, "button:dialogOk");
     assert!(destination(&h).is_some());
@@ -362,12 +363,36 @@ fn keyboard_check_keeps_the_destination_and_announces_blocking_details() {
 fn connected_migration_inspection_reaches_the_engine() {
     let f = Fixture::new("migration-control");
     let mut h = f.app(true);
-    let request = json!({"command":"library.inspectLightroom", "params":{"path":f.lrcat(),"fileTypes":["arw"],"migrationPreview":true,"wait":true}});
-    let reply = h.request("engine.executeWithMigrationPreview", request, T);
+    let start = json!({"command":"library.inspectLightroom", "params":{"path":f.lrcat(),"fileTypes":["arw"],"migrationPreview":true}});
+    let reply = h.request("engine.executeWithMigrationPreview", start, T);
     assert_eq!(reply["ok"], true, "{reply}");
+    let check_id = reply["result"]["checkId"].as_str().expect("the background check has an identity");
+    let poll = json!({"command":"library.inspectLightroom", "params":{"checkId":check_id,"status":true,"wait":true}});
+    let reply = h.request("engine.executeWithMigrationCheckId", poll, T);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["result"]["checkId"], check_id);
     assert_eq!(reply["result"]["migrationPreview"]["additions"], 0);
     assert!(reply["result"]["migrationPreview"]["blockingErrors"][0].is_string());
     assert!(h.app.ui.dialog.is_none());
+}
+
+#[test]
+fn a_single_catalog_check_does_not_block_a_batch() {
+    let f = Fixture::new("migration-batch");
+    let mut h = f.app(true);
+    h.app.run("file.importLightroom", json!({"path": f.lrcat()})).unwrap();
+    h.step();
+    h.step();
+    click(&mut h, "button:lightroomCheck");
+    let report = import_ends(&mut h, &f.lrcat);
+    assert!(report["migrationPreview"]["blockingErrors"][0].is_string(), "{report}");
+    let mut dialog = h.app.ui.dialog.clone().expect("the check keeps the destination dialog");
+    assert!(crate::lightroom_destination::check_blocks_confirm(&dialog));
+    let Dialog::LightroomDestination { then, .. } = &mut dialog else { panic!("expected destination") };
+    then.push(second_catalog(&f, "Second.lrcat"));
+    assert!(!crate::lightroom_destination::check_blocks_confirm(&dialog));
+    assert_eq!(crate::lightroom_destination::confirm(&mut h.app, &dialog).unwrap()["running"], true);
+    import_ends(&mut h, &f.lrcat);
 }
 
 /// An empty library has nothing to merge with: the window opens on Merge.

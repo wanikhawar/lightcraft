@@ -96,6 +96,7 @@ fn switch_library(app: &mut LightcraftApp, path: &str) -> Result<Value, String> 
     crate::panels::library_problem::library_opened(app);
     crate::merge::library_switched(app);
     app.lightroom_last = None;
+    app.lightroom_checks.clear();
     app.lightroom_results.clear();
     if matches!(app.ui.dialog.as_ref(), Some(crate::state::Dialog::LightroomResult { .. })) {
         app.ui.dialog = None;

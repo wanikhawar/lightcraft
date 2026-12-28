@@ -461,8 +461,8 @@ fn start_check(app: &mut LightcraftApp, selection: &Value) -> Result<crate::ligh
 }
 
 pub(crate) fn check_blocks_confirm(dialog: &Dialog) -> bool {
-    let Dialog::LightroomDestination { catalog, new_library, name, location, file_types, migration_check, .. } = dialog else { return false };
-    migration_check.import_block(&selection(catalog, *new_library, name, location, file_types)).is_some()
+    let Dialog::LightroomDestination { catalog, new_library, name, location, file_types, migration_check, then, .. } = dialog else { return false };
+    then.is_empty() && migration_check.import_block(&selection(catalog, *new_library, name, location, file_types)).is_some()
 }
 
 /// The window's confirm button: import as chosen. "Don't ask again" is kept once a merge has
@@ -487,7 +487,9 @@ pub fn confirm(app: &mut LightcraftApp, dialog: &Dialog) -> Result<Value, String
     if file_types.selected.as_ref().is_some_and(FileTypes::is_empty) {
         return Err(crate::i18n::tr("Select at least one file type.").to_owned());
     }
-    if let Some(reason) = migration_check.import_block(&p) {
+    if then.is_empty()
+        && let Some(reason) = migration_check.import_block(&p)
+    {
         return Err(crate::i18n::tr(reason).to_owned());
     }
     // several catalogs chosen: the others follow this one
@@ -674,6 +676,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, dialog: &mut Dialog) {
             && file_types.selected.as_ref().is_none_or(|types| !types.is_empty());
         migration_check.show(app, ui, request, ready);
     } else {
+        **migration_check = MigrationCheck::default();
         ui.label(tr("Choose one catalog at a time to check before importing."));
     }
 }

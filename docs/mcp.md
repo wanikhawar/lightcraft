@@ -541,7 +541,9 @@ can add what](apple-photos.md#how-it-works).
 
 Call `command_run` with `id: "library.inspectLightroom"` and `params` containing `path` and `migrationPreview: true`. Pass `fileTypes` to check a selection of formats. To check a new library, pass `into: "new"` and `destination` with the absolute path of the proposed library folder. Otherwise the check uses the open library. The `migrationPreview` report gives the expected additions, existing photo records, warnings and blocking errors. [Catalog import guide](lightroom-catalog-import.md#check-before-importing)
 
-An MCP server running without a window returns the completed report. Send `notifications/cancelled` with `params.requestId` set to the request ID to stop an in-flight `command_run` or `cmd_library_inspectLightroom` check. When connected to the desktop, start the check without `wait: true` and use a separate `library.inspectLightroom` call with `params: {status: true, cancel: true}` to stop it.
+An MCP server running without a window returns the completed report. Send `notifications/cancelled` with `params.requestId` set to the request ID to stop an in-flight `command_run` or `cmd_library_inspectLightroom` check.
+
+When connected to the desktop, start the check without `wait: true` to get its `checkId` right away. Send another `library.inspectLightroom` call with `params: {checkId, status: true}` to get its status or result. Add `cancel: true` to stop it. The reply contains `expired: true` if the desktop no longer has that check. [Control protocol](control-protocol.md#import-lightroom-catalog-where-the-catalog-goes)
 
 ## Export progress and cancellation
 
