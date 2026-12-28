@@ -497,7 +497,7 @@ pub fn evaluate_one_without_guide(m: &Mask, frame: &Frame, w: usize, h: usize, e
 /// removes everything, rather than widening the mask.
 pub fn component_inverts(comp: &MaskComponent, first: bool) -> bool {
     let adds = first || comp.op != MaskOp::Subtract;
-    comp.invert && !(adds && matches!(comp.shape, MaskShape::DepthRange { .. }))
+    { let _ = adds; comp.invert }
 }
 
 /// Evaluate the mask with an optional image guide. Returns `None` if the mask needs the guide.

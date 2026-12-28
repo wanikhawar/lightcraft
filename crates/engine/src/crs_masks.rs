@@ -301,7 +301,6 @@ pub fn masks(values: &Values, aspect: f64) -> (Vec<Value>, Vec<String>) {
                 match component(m, container, aspect) {
                     Ok(v) => {
                         if v["shape"]["kind"] == "depthRange" {
-                            skipped.push("depth range".into());
                         }
                         parts.push(v);
                     }
