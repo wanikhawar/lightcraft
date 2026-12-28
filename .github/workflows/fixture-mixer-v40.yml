@@ -1,0 +1,21 @@
+name: Generate cumulative format 40 mixer fixtures
+on: [push]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: cargo test -p lightcraft-catalog write_this_formats_fixture -- --ignored
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mixer-v40
+          path: crates/catalog/src/fixtures/v40-catalog.*
+          if-no-files-found: error
+      - env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: cargo test -p lightcraft-catalog tests_format_version
