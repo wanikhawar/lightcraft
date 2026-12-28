@@ -92,6 +92,55 @@ fn open_with(store: &Flaky, files: Box<dyn Store>, seed: bool) -> Session {
     s
 }
 
+/// A boundary that is only held in memory is not reported as saved by a second export of the same look.
+#[test]
+fn a_re_export_does_not_report_an_unsaved_history_boundary_as_saved() {
+    use crate::export::{Destination, Disk, ExportOptions, PublishedBatch, prepare_batch, run_batch_with_history, write_file};
+
+    let store = Flaky::default();
+    let mut s = open(&store, true);
+    let id = s.selection.active.unwrap();
+    s.execute("develop.set", &json!({"control": "light.exposure", "value": 1})).unwrap();
+    let dir = super::TestDir::new("history-export-unsaved");
+    let to = Destination { dir: String::new(), exact: Some(dir.join("look.png").to_string_lossy().into_owned()) };
+    let options = ExportOptions::from_json(&json!({"format": "png", "longEdge": 32, "conflict": "overwrite"}));
+    let export = |s: &mut Session| {
+        let items = prepare_batch(s, &[id], &options).unwrap();
+        let PublishedBatch { files, history } = run_batch_with_history(items, &options, &to, &mut write_file, Disk::native(), true, &mut |_, _| true);
+        files.unwrap();
+        s.record_history_exports(history)
+    };
+    store.set_failing(true);
+    assert!(matches!(export(&mut s), Err(EngineError::NotSaved(_))));
+    assert!(!s.catalog.photo(id).unwrap().history_exports.is_empty(), "applied in memory");
+    assert!(matches!(export(&mut s), Err(EngineError::NotSaved(_))), "the same look is not saved yet");
+    store.set_failing(false);
+    export(&mut s).unwrap();
+    assert_eq!(s.unsaved(), None);
+}
+
+/// The sheet is on disk: a library that can't save its History boundary says so beside the reply, not as an error.
+#[test]
+fn a_contact_sheet_that_cannot_save_its_boundary_still_replies() {
+    let store = Flaky::default();
+    let mut s = open(&store, true);
+    s.execute("develop.set", &json!({"control": "light.exposure", "value": 1})).unwrap();
+    let dir = super::TestDir::new("contact-sheet-unsaved");
+    let path = dir.join("sheet.pdf").to_string_lossy().into_owned();
+    store.set_failing(true);
+    let reply = s.execute("export.contactSheet", &json!({"path": path})).unwrap();
+    assert!(reply["notSaved"].as_str().is_some_and(|e| e.contains("disk full")), "{reply}");
+    assert_eq!(reply["path"], json!(path));
+    assert!(std::path::Path::new(&path).is_file());
+    assert!(s.unsaved().is_some(), "the boundary stays queued");
+    // the same sheet again adds no record, but the boundary is still not saved
+    let again = s.execute("export.contactSheet", &json!({"path": path})).unwrap();
+    assert!(again["notSaved"].is_string(), "{again}");
+    store.set_failing(false);
+    s.execute("library.info", &json!({})).unwrap();
+    assert_eq!(s.unsaved(), None);
+}
+
 #[test]
 fn failed_append_fails_the_command_and_is_retried() {
     let store = Flaky::default();

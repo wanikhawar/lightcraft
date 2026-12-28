@@ -76,7 +76,7 @@ impl Headless {
     /// (see `lightcraft_engine::export::ExportOptions::from_json`, plus `ids`, `dir`, `path`).
     /// With `path` and no `format`, the format follows the path's extension.
     fn export(&mut self, p: &Value) -> Result<Value, String> {
-        use lightcraft_engine::export::{Destination, ExportFormat, ExportOptions, Resize, prepare_batch, run_batch};
+        use lightcraft_engine::export::{Destination, ExportFormat, ExportOptions, PublishedBatch, Resize, prepare_batch, run_batch_with_history};
         let p = &self.session.export_params_or(p, ExportFormat::Png)?;
         // PNG for a `path` that names no format; `bitDepth` is checked against the format written
         let mut opts = ExportOptions::from_params_or(p, ExportFormat::Png).map_err(|e| e.to_string())?;
@@ -103,12 +103,14 @@ impl Headless {
             &Destination { dir: dir.to_string(), exact: exact.map(str::to_string) },
             &ids,
         );
+        // refused before preparing commits an edit in progress
+        Destination { dir: dir.to_string(), exact: exact.map(str::to_string) }.validate_count(ids.len())?;
         let items = prepare_batch(&mut self.session, &ids, &opts)?;
         let total = items.len();
         let stop_on_error = total == 1;
         let mut hook = self.progress.take();
         let mut cancelled = false;
-        let files = run_batch(
+        let PublishedBatch { files, history } = run_batch_with_history(
             items,
             &opts,
             &Destination { dir: dir.to_string(), exact: exact.map(str::to_string) },
@@ -119,7 +121,14 @@ impl Headless {
                 cancelled = hook.as_mut().is_some_and(|h| !h(done, total, name));
                 !cancelled
             },
-        )?;
+        );
+        // The files are written whatever happens to their History boundaries: a failed save is reported
+        // beside the files (`notSaved`), not instead of them.
+        let saved = self.session.record_history_exports(history).err();
+        if let Some(error) = &saved {
+            log::warn!("export: the History boundaries of the written files were not saved: {error}");
+        }
+        let files = files?;
         if !cancelled && let Some(hook) = hook.as_mut() {
             cancelled = !hook(total, total, "");
         }
@@ -137,6 +146,9 @@ impl Headless {
         out["files"] = json!(files);
         if let Some(w) = warning {
             out["warning"] = json!(w);
+        }
+        if let Some(error) = saved {
+            out["notSaved"] = json!(error.to_string());
         }
         Ok(out)
     }
