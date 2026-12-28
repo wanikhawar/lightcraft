@@ -459,7 +459,7 @@ impl LightroomJob {
         }
         let selected = self.file_types.as_ref().map(|types| data.selected_masters(types)).transpose().map_err(error)?;
         let index_path = self.archive_dir.as_ref().map(|dir| dir.join("lightroom-index.json"));
-        let index = lightroom_catalog::load_index(index_path.as_deref())?;
+        let index = lightroom_catalog::load_index(index_path.as_deref()).map_err(error)?;
         // Keep the full catalog in the recovery archive, including images outside this import's selection.
         let archive_path = stage_archive(self.archive_dir.as_deref(), &mut data)?;
         let excluded_images = selected.map_or(0, |ids| data.keep_masters(ids));
@@ -837,7 +837,7 @@ pub(crate) fn run_fixture(s: &mut crate::Session, mut data: CatalogImport, updat
     lightroom_catalog::validate_for_job(&data).map_err(error)?;
     let mut job = LightroomJob::new(s, PathBuf::from(&data.source), update_existing)?;
     let index_path = job.archive_dir.as_ref().map(|dir| dir.join("lightroom-index.json"));
-    let index = lightroom_catalog::load_index(index_path.as_deref())?;
+    let index = lightroom_catalog::load_index(index_path.as_deref()).map_err(error)?;
     let archive = stage_archive(job.archive_dir.as_deref(), &mut data)?;
     let start = job.ready(data, index, archive, 0, &AtomicBool::new(false))?;
     drive_sync(s, &mut job, start)

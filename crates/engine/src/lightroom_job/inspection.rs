@@ -54,6 +54,13 @@ fn inspect_error(message: impl Into<String>) -> crate::EngineError {
     crate::EngineError::BadParams { cmd: COMMAND.into(), msg: message.into() }
 }
 
+fn ensure_active(cancel: &AtomicBool) -> crate::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(crate::EngineError::Cancelled("Lightroom catalog inspection cancelled".into()));
+    }
+    Ok(())
+}
+
 impl LightroomInspection {
     pub(crate) fn is_migration_preview(id: &str, params: &Value) -> bool {
         id == COMMAND && params.get("migrationPreview").and_then(Value::as_bool) == Some(true)
@@ -79,15 +86,12 @@ impl LightroomInspection {
 
     pub fn run(self, cancel: &AtomicBool) -> crate::Result<Value> {
         let Self { path, types_only, temp_root, migration, progress } = self;
-        let active = || {
-            if cancel.load(Ordering::Relaxed) { Err(crate::EngineError::Cancelled("Lightroom catalog inspection cancelled".into())) } else { Ok(()) }
-        };
-        active()?;
+        ensure_active(cancel)?;
         let data = lightroom_catalog::read_source(&path, temp_root.as_deref(), cancel, &progress.catalog_total, &progress.catalog_done);
-        active()?;
+        ensure_active(cancel)?;
         let Some(migration) = migration else {
             let result = data.map_err(inspect_error)?.inspection(types_only);
-            active()?;
+            ensure_active(cancel)?;
             return Ok(result);
         };
         let mut preview = MigrationPreview::default();
@@ -110,7 +114,7 @@ impl LightroomInspection {
                 json!({})
             }
         };
-        active()?;
+        ensure_active(cancel)?;
         result["migrationPreview"] = json!(preview);
         Ok(result)
     }
@@ -177,9 +181,8 @@ impl MigrationCheck {
             let batch = batch?;
             for photo in &batch.photos {
                 let src = &photo.src;
-                if let lightroom_catalog::Original::Refused(why) = &src.original {
-                    preview.warnings.push(format!("image {}: skipped because its original path was refused ({why})", src.source_id));
-                } else if is_master(src) {
+                // The source reader already warns about refused originals, including refusals of whole roots.
+                if is_master(src) && !matches!(src.original, lightroom_catalog::Original::Refused(_)) {
                     let path = key(&src.path);
                     if batch.missing_sources.contains(&path) {
                         preview.warnings.push(format!("image {}: original is missing or unavailable ({})", src.source_id, src.path));
@@ -193,26 +196,22 @@ impl MigrationCheck {
             scratch.undo.clear();
             scratch.pending_log.clear();
         }
-        let report = import.finish(&mut scratch, true)?.report;
-        preview.additions = report["imported"].as_u64().unwrap_or_default() as usize;
         let mut existing = HashSet::new();
-        if let Some(mapping) = report["mapping"].as_object() {
-            for (image, id) in mapping {
-                if let Some(id) = id.as_u64().map(lightcraft_catalog::PhotoId)
-                    && let Some(photo) = self.catalog.photo(id)
-                {
-                    if !photo.local {
-                        existing.insert(id);
-                    }
-                    if photo.deleted {
-                        preview.warnings.push(format!("image {image}: {} stays in Recently Deleted", photo.file_name));
-                    }
-                    if !self.update_existing && photo.edited.is_some() && !photo.local {
-                        preview.warnings.push(format!("image {image}: keeping the library's develop edits for {}", photo.file_name));
-                    }
-                }
+        for (image, id, preserved) in import.apply.migration_matches() {
+            let Some(photo) = self.catalog.photo(id) else { continue };
+            if !photo.local {
+                existing.insert(id);
+            }
+            if photo.deleted {
+                preview.warnings.push(format!("image {image}: {} stays in Recently Deleted", photo.file_name));
+            }
+            if preserved {
+                preview.warnings.push(format!("image {image}: keeping the library's develop edits for {}", photo.file_name));
             }
         }
+        ensure_active(cancel)?;
+        let report = import.finish(&mut scratch, true)?.report;
+        preview.additions = report["imported"].as_u64().unwrap_or_default() as usize;
         preview.existing = existing.len();
         // The import's warnings include the source warnings copied above. Keep those
         // once and append the warnings from mapping and staging the collections.
@@ -263,15 +262,13 @@ impl MigrationDestination {
                 None
             }
         };
-        if let Some(path) = &index {
-            match fs::metadata(path) {
-                Ok(meta) if meta.is_file() => {}
-                Ok(_) => return Err(format!("{}: the Lightroom import index must be a file", path.display())),
-                Err(e) if e.kind() == NotFound => {}
-                Err(e) => return Err(format!("{}: {e}", path.display())),
-            }
+        let Some(path) = index else { return Ok(ImportIndex::default()) };
+        match fs::metadata(&path) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Err(format!("{}: the Lightroom import index must be a file", path.display())),
+            Err(e) if e.kind() == NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
         }
-        lightroom_catalog::load_index(index.as_deref())
-            .map_err(|e| index.as_ref().map_or_else(|| e.to_string(), |path| format!("{}: {e}", path.display())))
+        lightroom_catalog::load_index(Some(&path)).map_err(|e| format!("{}: {e}", path.display()))
     }
 }

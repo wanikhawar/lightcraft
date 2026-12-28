@@ -935,7 +935,8 @@ fn a_content_duplicate_keeps_what_its_sidecar_says() {
     std::fs::write(
         dir.join("Photos/test.xmp"),
         r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
+  xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="0.50" crs:CameraProfile="Synthetic profile">
 <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Harbour at dawn</rdf:li></rdf:Alt></dc:description>
 <dc:rights><rdf:Alt><rdf:li xml:lang="x-default">© Sidecar Author</rdf:li></rdf:Alt></dc:rights>
 </rdf:Description></rdf:RDF></x:xmpmeta>"#,
@@ -960,6 +961,15 @@ fn a_content_duplicate_keeps_what_its_sidecar_says() {
     let new = s.catalog.photos().find(|p| p.id != other).unwrap_or_else(|| panic!("no new record: {r}"));
     assert_eq!((new.meta.caption.as_str(), new.meta.copyright.as_str()), ("Harbour at dawn", "© Sidecar Author"), "{r}");
     assert_eq!(new.captured.as_deref(), Some("2024-05-06T07:08:09"), "the file's own capture time: {r}");
+    assert!(
+        r["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|warning| { warning.contains("test.ARW") && warning.contains("Synthetic profile") }),
+        "{r}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 /// A file that becomes a content duplicate only after it was prepared (another import added a photo
@@ -1466,6 +1476,20 @@ fn a_promoted_local_photo_reports_its_preserved_edit() {
     let mut d = lightcraft_develop::DevelopSettings::default();
     d.light.exposure = 0.5;
     s.set_develop(id, d, "Personal edit").unwrap();
+    let request = json!({"path": source, "migrationPreview": true});
+    let result = s.execute("library.inspectLightroom", &request).unwrap();
+    let preview = &result["migrationPreview"];
+    assert_eq!(preview["existing"], 0, "a Local record still joins the library: {preview}");
+    assert!(
+        preview["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|warning| { warning.contains("image 1") && warning.contains("keeping the library's develop edits") }),
+        "{preview}"
+    );
+    assert!(s.catalog.photo(id).unwrap().local, "inspection leaves the record in Local");
     let mut job = crate::lightroom_job::LightroomJob::new(&mut s, source, false).unwrap();
     let prepared = job.prepare(&AtomicBool::new(false)).unwrap();
     let r = crate::lightroom_job::commit_prepared(&mut s, prepared).unwrap().report;
@@ -1474,6 +1498,7 @@ fn a_promoted_local_photo_reports_its_preserved_edit() {
     assert!(!p.local, "the Local record joins the library: {r}");
     assert_eq!(p.develop.light.exposure, 0.5, "{r}");
     assert_eq!(r["preservedExistingEdits"], 1, "{r}");
+    assert_eq!(preview["additions"], r["imported"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 /// Two catalog rows that resolve to one library photo keep its edits once, so the report counts one photo.
@@ -2655,19 +2680,46 @@ fn excluded_file_types_are_never_probed_or_imported() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+struct MigrationFixture(PathBuf);
+
+impl MigrationFixture {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("lightcraft-lrcat-migration-{}-{id}", std::process::id()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("creating {}: {e}", path.display()),
+            }
+        }
+    }
+}
+
+impl Drop for MigrationFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn migration_preview_matches_selected_import_and_reimport_without_saving() {
     use SqlValue::{Integer as I, Null as N, Text as T};
 
-    let root = std::env::temp_dir().join(format!("lightcraft-lrcat-migration-preview-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let fixture = MigrationFixture::new();
+    let root = &fixture.0;
     let library = root.join("Library");
     let source = root.join("source.lrcat");
     let original = root.join("Photos/test.ARW");
     let sidecar = root.join("Photos/test.xmp");
     std::fs::create_dir_all(original.parent().unwrap()).unwrap();
     std::fs::write(&original, b"synthetic raw").unwrap();
-    std::fs::write(&sidecar, b"synthetic sidecar").unwrap();
+    let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+      <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+        crs:Exposure2012="0.50" crs:ColorVariance="-50" crs:AutoToneDigest="0123456789ABCDEF0123456789ABCDEF"/>
+    </rdf:RDF></x:xmpmeta>"#;
+    std::fs::write(&sidecar, packet).unwrap();
     std::fs::write(root.join("Photos/excluded.PSD"), b"excluded original").unwrap();
     let mut tables = one_row(photo_tables((root.to_str().unwrap(), "")));
     tables[2].2.extend([vec![N, I(1), T("missing.ARW".into())], vec![N, I(1), T("excluded.PSD".into())]]);
@@ -2728,8 +2780,16 @@ fn migration_preview_matches_selected_import_and_reimport_without_saving() {
     assert!(!index.exists());
     assert_eq!(std::fs::read(&source).unwrap(), bytes);
     assert_eq!(std::fs::read(&original).unwrap(), b"synthetic raw");
-    assert_eq!(std::fs::read(&sidecar).unwrap(), b"synthetic sidecar");
+    assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), packet);
     let imported = s.execute("library.importLightroom", &request).unwrap();
+    for (field, outcome) in [("ColorVariance", "unsupported XMP adjustments"), ("AutoToneDigest", "skipped non-rendering XMP metadata")] {
+        let warning = warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|line| line.contains("test.ARW") && line.contains(outcome) && line.contains(field))
+            .unwrap_or_else(|| panic!("missing {field} diagnostic: {preview}"));
+        assert!(imported["warnings"].as_array().unwrap().iter().any(|line| line.as_str() == Some(warning)), "{imported}");
+    }
     assert_eq!(report["additions"], imported["imported"]);
     assert_eq!(preview["missing"], imported["missing"]);
     assert!(imported["mapping"]["2"].is_u64(), "virtual copy follows the selected master");
@@ -2758,17 +2818,17 @@ fn migration_preview_matches_selected_import_and_reimport_without_saving() {
     std::fs::write(&index, b"corrupt index").unwrap();
     let blocked = s.execute("library.inspectLightroom", &request).unwrap();
     let failure = blocked["migrationPreview"]["blockingErrors"][0].as_str().unwrap();
-    assert!(failure.contains("lightroom-index.json") && failure.contains("invalid Lightroom import index"), "{blocked}");
+    assert!(failure.contains(&format!("{}: invalid Lightroom import index", index.display())), "{blocked}");
     assert_eq!(std::fs::read(&index).unwrap(), b"corrupt index");
     s.close_library().unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn migration_preview_reports_blockers_and_cancels_during_original_probes() {
-    let root = std::env::temp_dir().join(format!("lightcraft-lrcat-migration-cancel-{}", std::process::id()));
+    let fixture = MigrationFixture::new();
+    let root = &fixture.0;
     let source = root.join("source.lrcat");
-    catalog_with_files(&source, &root, &["test.ARW"]);
+    catalog_with_files(&source, root, &["test.ARW"]);
     let mut s = crate::Session::new();
     let legacy = s.execute("library.inspectLightroom", &json!({"path": source, "typesOnly": true})).unwrap();
     assert_eq!(legacy["fileTypes"]["arw"], 1);
@@ -2789,7 +2849,6 @@ fn migration_preview_reports_blockers_and_cancels_during_original_probes() {
     assert_eq!(job.run(&cancel).unwrap_err().kind(), crate::ErrorKind::Cancelled);
     assert!(s.catalog.is_empty());
     assert!(s.undo.is_empty());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// A failed import leaves the photos its file step touched as they were: the one it added is gone, the one browsed in
@@ -3675,6 +3734,8 @@ fn originals_on_other_computers_are_never_looked_at_or_added() {
             calls.fetch_add(1, Ordering::Relaxed);
             Err("a refused original must not be probed".into())
         }));
+        let preview = s.execute("library.inspectLightroom", &json!({"path": source, "migrationPreview": true})).unwrap();
+        assert_eq!(preview["migrationPreview"]["warnings"], json!(catalog.warnings), "the root warning already covers its originals");
         let report = import(&mut s, &source, false).unwrap();
         assert_eq!(probes.load(Ordering::Relaxed), 0, "{root}");
         assert_eq!(report["missing"].as_array().map(Vec::len), Some(1), "{root}: {report}");
@@ -3684,7 +3745,12 @@ fn originals_on_other_computers_are_never_looked_at_or_added() {
     let mut tables = photo_tables((dir.to_str().unwrap(), ""));
     tables[1].2[2] = SqlValue::Text(format!("{}/Photos/", dir.display()));
     std::fs::write(&source, native_catalog(&tables)).unwrap();
-    assert!(matches!(read(&source).unwrap().photos[0].original, Original::Refused(_)));
+    let catalog = read(&source).unwrap();
+    assert!(matches!(catalog.photos[0].original, Original::Refused(_)));
+    let mut s = crate::Session::new();
+    let preview = s.execute("library.inspectLightroom", &json!({"path": source, "migrationPreview": true})).unwrap();
+    assert_eq!(preview["migrationPreview"]["warnings"], json!(catalog.warnings), "one diagnostic identifies the refused image");
+    assert!(catalog.warnings.iter().any(|warning| warning.contains("image 1")));
     // A root beside the catalog is followed.
     std::fs::write(&source, native_catalog(&photo_tables((dir.to_str().unwrap(), "")))).unwrap();
     let catalog = read(&source).unwrap();

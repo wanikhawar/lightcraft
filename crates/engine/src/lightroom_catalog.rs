@@ -458,24 +458,24 @@ impl ImportIndex {
     }
 }
 
-pub(crate) fn load_index(path: Option<&Path>) -> crate::Result<ImportIndex> {
+pub(crate) fn load_index(path: Option<&Path>) -> Result<ImportIndex, String> {
     match path {
         Some(path) => {
             let file = match std::fs::File::open(path) {
                 Ok(file) => file,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ImportIndex::default()),
-                Err(e) => return Err(error(e.to_string())),
+                Err(e) => return Err(e.to_string()),
             };
-            if file.metadata().map_err(|e| error(e.to_string()))?.len() > 16 * 1024 * 1024 {
-                return Err(error("Lightroom import index exceeds 16 MiB"));
+            if file.metadata().map_err(|e| e.to_string())?.len() > 16 * 1024 * 1024 {
+                return Err("Lightroom import index exceeds 16 MiB".into());
             }
             let mut bytes = Vec::new();
             use std::io::Read;
-            file.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|e| error(e.to_string()))?;
+            file.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
             if bytes.len() > 16 * 1024 * 1024 {
-                return Err(error("Lightroom import index exceeds 16 MiB"));
+                return Err("Lightroom import index exceeds 16 MiB".into());
             }
-            serde_json::from_slice(&bytes).map_err(|e| error(format!("invalid Lightroom import index: {e}")))
+            serde_json::from_slice(&bytes).map_err(|e| format!("invalid Lightroom import index: {e}"))
         }
         None => Ok(ImportIndex::default()),
     }
@@ -1935,6 +1935,22 @@ fn apply_row_settings(s: &crate::Session, p: &mut Photo, src: &CatalogPhoto, set
     }
 }
 
+/// A diagnostic from the original's sidecar, with its original path for identification.
+fn original_xmp_warning(path: &str, warning: &crate::import::ImportWarning) -> String {
+    use crate::import::{ImportUprightMode, ImportWarningCode};
+
+    match warning.code {
+        ImportWarningCode::CameraProfile => {
+            format!("{path}: unsupported XMP camera profile “{}”", warning.profile.as_deref().unwrap_or_default())
+        }
+        ImportWarningCode::UprightGeometry => {
+            format!("{path}: XMP {}", catalog_upright_note(warning.mode.unwrap_or(ImportUprightMode::Unknown)))
+        }
+        ImportWarningCode::UnmappedXmp => format!("{path}: unsupported XMP adjustments ({})", warning.fields.join(", ")),
+        ImportWarningCode::SkippedXmpMetadata => format!("{path}: skipped non-rendering XMP metadata ({})", warning.fields.join(", ")),
+    }
+}
+
 fn content_duplicate(
     s: &mut crate::Session,
     path: &str,
@@ -1942,6 +1958,7 @@ fn content_duplicate(
     file: Option<&crate::import::FileFacts>,
     now: &str,
     kept: &mut bool,
+    warnings: &mut Vec<String>,
 ) -> Photo {
     // Catalogs can contain distinct originals with identical bytes and independent edits.
     // The new record takes only what the bytes determine from the photo with the same
@@ -1995,7 +2012,9 @@ fn content_duplicate(
     // (as-shot white balance, embedded lens corrections, the default preset), its XMP
     // sidecar; the catalog's settings and metadata apply on top
     let look = crate::import::LookDefaults::of(s);
-    crate::import::start_from_file(s, look, &mut p, file, now, kept, &mut crate::import::OwnAuto::unread());
+    if let Some(sidecar) = crate::import::start_from_file(s, look, &mut p, file, now, kept, &mut crate::import::OwnAuto::unread()) {
+        warnings.extend(sidecar.warnings.iter().map(|warning| original_xmp_warning(path, warning)));
+    }
     p
 }
 
@@ -2117,6 +2136,11 @@ impl LightroomApply {
         Ok(())
     }
 
+    /// Matches staged for migration inspection, including the import's own edit-preservation decision.
+    pub(crate) fn migration_matches(&self) -> impl Iterator<Item = (i64, PhotoId, bool)> + '_ {
+        self.rows.ids.iter().map(|(&image, &id)| (image, id, self.rows.preserved.contains(&id)))
+    }
+
     pub(crate) fn batch(
         &mut self,
         s: &mut crate::Session,
@@ -2125,7 +2149,7 @@ impl LightroomApply {
         missing_sources: &HashSet<String>,
         cloud_only: usize,
     ) -> crate::Result<()> {
-        let mut warnings = Vec::new();
+        let mut warnings: Vec<_> = files.warnings.iter().map(|warning| original_xmp_warning(&warning.path, warning)).collect();
         let duplicates: HashMap<_, _> =
             files.duplicates.iter().filter_map(|d| d.existing.map(|id| (key(&d.path), (PhotoId(id), d.file.as_deref())))).collect();
         let mut by_path = HashMap::new();
@@ -2248,7 +2272,7 @@ impl LightroomApply {
                 back_to_file_import_look(&mut p, src.untouched);
                 p
             } else if let Some((duplicate, file)) = duplicates.get(&path).and_then(|(id, meta)| s.catalog.photo(*id).cloned().map(|p| (p, *meta))) {
-                content_duplicate(s, &src.path, &duplicate, file, &now, &mut kept)
+                content_duplicate(s, &src.path, &duplicate, file, &now, &mut kept, &mut warnings)
             } else {
                 offline = true;
                 catalog_photo(src, s.catalog.alloc_photo_id(), &now)
