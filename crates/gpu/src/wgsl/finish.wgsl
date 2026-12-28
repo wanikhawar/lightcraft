@@ -651,6 +651,28 @@ fn legacy_mixer(lch: vec3<f32>, offset: u32, masked: bool) -> vec3<f32> {
     );
 }
 
+fn blend_mask_mixer(d: vec3<f32>, mixed: vec3<f32>, alpha: f32) -> vec3<f32> {
+    if (alpha <= 1.0) {
+        return d + alpha * (mixed - d);
+    }
+    // Match MaskMixer::apply: extrapolate in OkLCh so a saturation cut stops at grey.
+    let lab = oklab(d);
+    let mlab = oklab(mixed);
+    let c = length(lab.yz);
+    let mc = length(mlab.yz);
+    let h = select(atan2(lab.z, lab.y), 0.0, c == 0.0);
+    let mh = select(atan2(mlab.z, mlab.y), 0.0, mc == 0.0);
+    var hue = h;
+    if (c < 1e-5) {
+        hue = mh;
+    } else if (mc >= 1e-5) {
+        hue = h + alpha * wrap_angle(mh - h);
+    }
+    let l = max(lab.x + alpha * (mlab.x - lab.x), 0.0);
+    let chroma = max(c + alpha * (mc - c), 0.0);
+    return oklab_inv(vec3<f32>(l, chroma * cos(hue), chroma * sin(hue)));
+}
+
 fn mask_mixers(d_in: vec3<f32>, i: u32, n: u32) -> vec3<f32> {
     var d = d_in;
     let head = pu(F_MASK_MIX_OFF);
@@ -671,7 +693,7 @@ fn mask_mixers(d_in: vec3<f32>, i: u32, n: u32) -> vec3<f32> {
             let lch = legacy_mixer(vec3<f32>(lab.x, c, h), off, true);
             mixed = oklab_inv(vec3<f32>(lch.x, lch.y * cos(lch.z), lch.y * sin(lch.z)));
         }
-        d = d + alpha * (mixed - d);
+        d = blend_mask_mixer(d, mixed, alpha);
     }
     return d;
 }

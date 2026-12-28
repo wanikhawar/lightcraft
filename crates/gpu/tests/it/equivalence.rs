@@ -2208,13 +2208,13 @@ fn mask_hsl_mixer_matches_for_legacy_and_measured_processes() {
         adjust: LocalAdjustments { amount, ..Default::default() },
         ..Default::default()
     };
-    let warm = Mixer { orange: Hsl { hue: 65.0, sat: -70.0, lum: 40.0 }, ..Default::default() };
+    let warm = Mixer { orange: Hsl { hue: 65.0, sat: -100.0, lum: 40.0 }, ..Default::default() };
     let cool = Mixer { blue: Hsl { hue: -75.0, sat: 50.0, lum: -30.0 }, ..Default::default() };
     let mut s = DevelopSettings {
         masks: vec![
             mask(1, 0.5, 100.0),
             Mask { mixer: cool, disabled_sections: vec!["mixer".into()], ..mask(2, 0.4, 100.0) },
-            Mask { mixer: warm, ..mask(3, 0.4, 65.0) },
+            Mask { mixer: warm, ..mask(3, 0.4, 200.0) },
             Mask { mixer: cool, ..mask(4, 0.6, 140.0) },
         ],
         ..Default::default()

@@ -191,6 +191,10 @@ saved to a sidecar is only in the original library.) Reading metadata does not t
 replace a capture time the library already has: before saving or turning automatic writing on, remove again the
 positions you removed since, and set again the capture times you corrected since.
 
+A library copy can still refer to the same original photos and XMP sidecars. Isolate or back up sidecars that hold
+per-mask Color Mixer edits before using an older build to write metadata. An older build can overwrite the native
+settings in those files without the mixer. Keep the newer catalog and any sidecars that are the only copy of an edit.
+
 ## Damaged logs in the browser
 
 The browser build keeps damaged logs but no rollback snapshots. To repair a damaged log, the page must hold the

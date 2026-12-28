@@ -1192,8 +1192,7 @@ fn finish_pixels<const GLOBAL_ONLY: bool, T: Copy + Default + Send>(
             for (index, mixer) in &fp.mask_mixers {
                 let alpha = p.masks[*index].alpha.data[i];
                 if alpha > 0.0 {
-                    let mixed = mixer.apply(d);
-                    d = std::array::from_fn(|c| d[c] + alpha * (mixed[c] - d[c]));
+                    d = mixer.apply(d, alpha);
                 }
             }
 

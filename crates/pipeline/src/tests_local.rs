@@ -276,6 +276,33 @@ fn masked_hsl_changes_its_band_inside_the_mask_and_obeys_the_eye() {
 }
 
 #[test]
+fn a_mask_mixer_clamps_large_finite_values_before_rendering() {
+    let src = two_colours();
+    let mut s = left_mask(LocalAdjustments::default());
+    s.process = lightcraft_develop::Process::LATEST.version();
+    s.masks[0].mixer.orange.sat = 100.0;
+    let bounded = shot(&src, &s);
+    s.masks[0].mixer.orange.sat = 1e100;
+    assert_eq!(shot(&src, &s).data, bounded.data);
+}
+
+#[test]
+fn raising_mask_amount_cannot_desaturate_past_grey() {
+    let src = two_colours();
+    let sample = |s: &DevelopSettings| shot(&src, s).get(20, 30);
+    for process in [lightcraft_develop::Process::V17, lightcraft_develop::Process::LATEST] {
+        let mut s = left_mask(LocalAdjustments::default());
+        s.process = process.version();
+        s.masks[0].mixer.orange.sat = -100.0;
+        let full = sample(&s);
+        s.masks[0].adjust.amount = 200.0;
+        let stronger = sample(&s);
+        assert!(stronger[0].abs_diff(stronger[2]) <= full[0].abs_diff(full[2]));
+        assert!(stronger[0].saturating_add(1) >= stronger[2], "{process:?}: {stronger:?}");
+    }
+}
+
+#[test]
 fn masked_hsl_blends_with_amount_and_composes_overlaps_in_order() {
     let src = two_colours();
     let (x, y) = (20, 30);

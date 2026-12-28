@@ -375,7 +375,7 @@ fn menu(app: &mut LightcraftApp, ui: &mut egui::Ui, mask: &Mask, current: Option
     let mut close = false;
     if action(ui, "maskEffectMenu:reset", "Reset Sliders", true, true).clicked {
         let zero: serde_json::Map<String, Value> = FIELDS.iter().map(|k| (k.to_string(), json!(0.0))).collect();
-        let _ = app.run("mask.adjust", json!({"id": mask.id, "values": zero}));
+        let _ = app.run("mask.adjust", json!({"id": mask.id, "values": zero, "resetMixer": true}));
         if let Some(tool) = fx::mask_tool(mask) {
             let _ = app.run("mask.toolEffect", json!({"tool": tool}));
         }
