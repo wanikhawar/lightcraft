@@ -26,6 +26,8 @@ pub(crate) enum Outcome {
     Found(Found),
     /// No strip edge and no sprocket holes (or holes that fit no format): nothing to read.
     NotFilm,
+    /// The frame spacing contradicts the requested format only at the assumed strip width.
+    AssumedWidthMismatch,
     Declined(NoFrame),
 }
 
@@ -1057,7 +1059,7 @@ fn analyze(r: &Raster, lay: &Layout, c: f32, hint: Option<Format>, fallback: [f3
     let (lat, sep) = best_lattice(&pr, &formats, s).ok_or(Outcome::Declined(NoFrame::Uncertain))?;
     // a stated format competes with the others of its family as with no hint, and is declined when another one fits the strip best
     if hint.is_some_and(|f| f != lat.format) {
-        return Err(Outcome::Declined(NoFrame::FormatMismatch));
+        return Err(if lay.is_120 || lay.stated { Outcome::AssumedWidthMismatch } else { Outcome::Declined(NoFrame::FormatMismatch) });
     }
     let (len, pitch) = (lat.format.length() * s, (lat.format.length() + lat.gap) * s);
     // complete frames on the lattice, the one nearest the scan's centre
@@ -1142,6 +1144,7 @@ fn read_plane(p: &Plane, base: [f32; 3], hint: Option<Format>) -> Outcome {
 pub(crate) fn locate(cells: &Cells, base: [f32; 3], hint: Option<Format>) -> Outcome {
     let mut best: Option<Found> = None;
     let mut declined: Option<NoFrame> = None;
+    let mut assumed_width_mismatch = false;
     for transpose in [false, true] {
         let p = Plane::from(cells, transpose);
         match read_plane(&p, base, hint) {
@@ -1154,7 +1157,9 @@ pub(crate) fn locate(cells: &Cells, base: [f32; 3], hint: Option<Format>) -> Out
                     best = Some(f);
                 }
             }
-            Outcome::Declined(e) => declined = Some(e),
+            Outcome::Declined(e) if declined != Some(NoFrame::FormatMismatch) => declined = Some(e),
+            Outcome::AssumedWidthMismatch => assumed_width_mismatch = true,
+            Outcome::Declined(_) => {}
             Outcome::NotFilm => {}
         }
     }
@@ -1162,6 +1167,8 @@ pub(crate) fn locate(cells: &Cells, base: [f32; 3], hint: Option<Format>) -> Out
         (Some(f), _) if f.confidence >= MIN_CONFIDENCE => Outcome::Found(f),
         (Some(f), _) if f.guess => Outcome::NotFilm,
         (Some(_), _) => Outcome::Declined(NoFrame::Uncertain),
+        (None, Some(NoFrame::FormatMismatch)) => Outcome::Declined(NoFrame::FormatMismatch),
+        (None, _) if assumed_width_mismatch => Outcome::AssumedWidthMismatch,
         (None, Some(e)) => Outcome::Declined(e),
         (None, None) => Outcome::NotFilm,
     }
@@ -1484,6 +1491,7 @@ mod tests {
                                 match along {
                                     Outcome::Found(found) => format!("found {found:?}"),
                                     Outcome::NotFilm => "not film".into(),
+                                    Outcome::AssumedWidthMismatch => "assumed-width mismatch".into(),
                                     Outcome::Declined(e) => format!("declined: {e:?}"),
                                 }
                             );

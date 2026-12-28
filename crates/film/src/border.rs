@@ -31,8 +31,8 @@ const GAP: f32 = 0.25;
 /// The least score accepted. It is reported as [`MIN_CONFIDENCE`], the strip reader's floor, and a
 /// full score as 1.
 const ACCEPT: f32 = 0.3;
-/// The most the channels of a colourless light differ by (a colour negative's base is orange).
-const NEUTRAL: f32 = 1.3;
+/// The minimum increase in red relative to blue that distinguishes a rebate from bare light.
+const REBATE_TINT: f32 = 1.3;
 /// The least red over blue, against the light through the holes, of film that carries the orange
 /// mask of a colour negative.
 const MASKED: f32 = 2.0;
@@ -201,9 +201,8 @@ fn window_angle(mask: &[bool], w: usize, h: usize, win: Window, holder: [bool; 4
 // ---- film base ---------------------------------------------------------------------------------
 
 /// The film base: the brightest flat band, running along a side just inside the window, that more
-/// than a line or two agree on. Light beside the film can be tinted: a brighter band on just one
-/// side can be passed over when a darker band agrees across sides. A neutral bright band can also
-/// be passed over when a much darker band shows on only one side.
+/// than a line or two agree on. Discard a brighter band only when a darker candidate shows the
+/// orange film mask relative to that light. This comparison allows for the lamp's own tint.
 fn film_base(img: &Img, win: Window) -> Option<[f32; 3]> {
     let light = quantile(&img.luma.iter().copied().filter(|l| l.is_finite()).collect::<Vec<_>>(), 0.999);
     let mut rows: Vec<(f32, [f32; 3], usize)> = Vec::new();
@@ -234,12 +233,19 @@ fn film_base(img: &Img, win: Window) -> Option<[f32; 3]> {
     let supported = |v: f32| near(v).count() >= 3;
     let sides = |v: f32| (0..4).filter(|&s| near(v).filter(|r| r.2 == s).count() >= 3).count();
     let best = rows.iter().find(|r| supported(r.0))?;
-    let [red, green, blue] = best.1;
-    let neutral = red.max(green).max(blue) < NEUTRAL * red.min(green).min(blue);
+    let [light_red, _, light_blue] = best.1;
     if best.0 > 0.9 * light
         && sides(best.0) < 2
-        && let Some(film) =
-            rows.iter().find(|r| r.0 > 0.2 * light && r.0 < 0.92 * best.0 && supported(r.0) && (sides(r.0) >= 2 || (neutral && r.0 < 0.5 * light)))
+        && let Some(film) = rows.iter().find(|&&(v, [red, _, blue], _)| {
+            v > 0.2 * light
+                && v < 0.92 * best.0
+                && supported(v)
+                && (sides(v) >= 2 || v < 0.5 * light)
+                && light_red > 0.0
+                && light_blue > 0.0
+                && blue > 0.0
+                && red / light_red > REBATE_TINT * (blue / light_blue)
+        })
     {
         return Some(film.1);
     }
@@ -657,14 +663,15 @@ fn slide(img: &Img, light: f32, hint: Option<Format>, (win, rows): (Window, Vec<
     let (lo, hi) = ((mid - half) as usize, (mid + half) as usize);
     // along the strip: the runs of lines across it with light in them, dark under 1 mm bridged
     let level = (1.5 * dark).max(0.01 * light);
-    let lit = |u: usize| {
+    let column_luma = |u: usize| {
         let v: Vec<f32> =
             (lo..hi).filter_map(|c| img.luma.get(if flat { c * img.w + u } else { u * img.w + c }).copied()).filter(|l| l.is_finite()).collect();
-        quantile(&v, 0.75) > level
+        quantile(&v, 0.75)
     };
     let (a, b) = if flat { (x0, x1) } else { (y0, y1) };
+    let profile: Vec<_> = (a..b).map(column_luma).collect();
     let mut runs: Vec<(usize, usize)> = Vec::new();
-    for u in (a..b).filter(|&u| lit(u)) {
+    for (u, _) in (a..b).zip(&profile).filter(|&(_, &luma)| luma > level) {
         match runs.last_mut() {
             Some(run) if (u - run.1) as f32 <= mm => run.1 = u + 1,
             _ => runs.push((u, u + 1)),
@@ -680,9 +687,19 @@ fn slide(img: &Img, light: f32, hint: Option<Format>, (win, rows): (Window, Vec<
     if several {
         (start, end) = runs.iter().copied().min_by_key(|r| ((r.0 + r.1) / 2).abs_diff(centre))?;
     }
-    // a picture that fades to black: the frame's own length about the middle of the holes in view
-    let length = hint.unwrap_or(Format::Mm35).length() * mm;
-    if !a_frame((start, end)) && ((end - start) as f32) < length {
+    // A short run needs a clear edge at both ends to establish its own format.
+    let nominal = hint.unwrap_or(Format::Mm35);
+    let length = nominal.length() * mm;
+    let sharp = || {
+        let typical = quantile(&profile[start - a..end - a], 0.75);
+        let step = (0.7 * mm).round().max(1.0) as usize;
+        let luma = |u: usize| u.checked_sub(a).and_then(|index| profile.get(index)).copied().unwrap_or(dark);
+        let inner_start = (start + step).min(end - 1);
+        let inner_end = end.saturating_sub(step).max(start);
+        (luma(inner_start) - luma(start.saturating_sub(step))).min(luma(inner_end) - luma(end + step)) > 0.25 * (typical - dark)
+    };
+    if ((end - start) as f32) < length && !fits((start, end), nominal) && !(a_frame((start, end)) && sharp()) {
+        // A picture that fades to black: place the nominal frame around the holes.
         let holed = |u: usize| {
             [(near, first), (far, second)]
                 .iter()
@@ -1099,6 +1116,19 @@ mod tests {
     }
 
     #[test]
+    fn a_full_frame_slide_that_fades_to_black_keeps_its_nominal_length() {
+        let scan = render(|x, u, v| {
+            if inside(SLIDE, u, v) {
+                let light = (1.0 - (u - 0.5).abs() / 0.26).max(0.0).powi(6);
+                [0.36, 0.29, 0.22].map(|c| 0.004 + c * light)
+            } else {
+                slide_sample(x, u, v, &[])
+            }
+        });
+        assert_finds(&scan, SLIDE);
+    }
+
+    #[test]
     fn a_stated_format_a_slide_does_not_have_is_declined() {
         let scan = render(|x, u, v| slide_sample(x, u, v, &[SLIDE]));
         assert!(locate(&scan, W, H, None, Some(Format::Mm35)).is_some());
@@ -1207,6 +1237,45 @@ mod tests {
             }
         });
         assert_finds(&scan, frame);
+    }
+
+    #[test]
+    fn a_flat_picture_on_three_sides_does_not_hide_a_one_sided_rebate() {
+        let frame = [0.08, 0.05, 0.92, 0.85];
+        for base in [BASE, [0.6; 3]] {
+            let scan = render(|_, u, v| {
+                if inside(frame, u, v) {
+                    base.map(|b| b * 0.35)
+                } else if inside(WINDOW, u, v) {
+                    base
+                } else {
+                    [0.002; 3]
+                }
+            });
+            assert_finds(&scan, frame);
+        }
+    }
+
+    #[test]
+    fn a_holder_that_covers_the_strip_edges_does_not_refuse_a_matching_format() {
+        use crate::frame::{Method, find_frame};
+
+        let frame = [0.11, 0.11, 0.89, 0.89];
+        let scan = negative([0.08, 0.10, 0.92, 0.90], frame);
+        let found = find_frame(&scan, W, H, None, 0.0, Some(Format::F69), Method::Holder).expect("the border fits 6×9");
+        assert_eq!(found.format, Some(Format::F69));
+        assert!((0..4).all(|i| (found.rect[i] - frame[i]).abs() < 0.02), "{found:?}");
+    }
+
+    #[test]
+    fn a_holder_crop_does_not_inherit_an_assumed_strip_format() {
+        use crate::frame::{Method, find_frame};
+
+        let frame = [0.11, 0.11, 0.89, 0.89];
+        let scan = negative(WINDOW, frame);
+        let found = find_frame(&scan, W, H, None, 0.0, None, Method::Holder).expect("a border crop");
+        assert_eq!(found.format, None);
+        assert!((0..4).all(|i| (found.rect[i] - frame[i]).abs() < 0.02), "{found:?}");
     }
 
     #[test]
