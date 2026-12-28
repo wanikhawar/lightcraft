@@ -220,6 +220,60 @@ fn successful_file_publication_protects_the_prepared_look_across_replay() {
 }
 
 #[test]
+fn cancelling_a_batch_with_two_looks_protects_only_the_look_written() {
+    use crate::export::{Destination, Disk, ExportOptions, prepare_batch, run_batch_with_history};
+
+    let mut s = Session::with_demo();
+    let id = s.active().unwrap();
+    let to = Destination { dir: "exports".into(), exact: None };
+    let options = ExportOptions::from_json(&json!({"format": "png", "longEdge": 32}));
+    let set = |s: &mut Session, value| {
+        s.execute("develop.set", &json!({"control": "light.exposure", "value": value})).unwrap();
+    };
+
+    s.execute("develop.beginInteraction", &json!({"label": "Exposure"})).unwrap();
+    set(&mut s, 1);
+    assert!(prepare_batch(&mut s, &[id], &options).is_err());
+    assert!(crate::contact_sheet::prepare(&mut s, &json!({"ids": [id.0]})).is_err());
+    s.execute("develop.endInteraction", &json!({})).unwrap();
+    let mut items = prepare_batch(&mut s, &[id], &options).unwrap();
+    set(&mut s, 2);
+    items.extend(prepare_batch(&mut s, &[id], &options).unwrap());
+    let batch = run_batch_with_history(items, &options, &to, &mut |_, _| Ok(()), Disk::with_exists(&|_| false), false, &mut |i, _| i == 0);
+    assert_eq!(batch.files.unwrap().len(), 1);
+    s.record_history_exports(batch.history).unwrap();
+
+    set(&mut s, 3);
+    s.execute("history.compress", &json!({})).unwrap();
+    let exposures: Vec<_> = s.catalog.photo(id).unwrap().history.iter().skip(1).map(|step| step.settings.light.exposure).collect();
+    assert_eq!(exposures, [1.0, 3.0]);
+}
+
+#[test]
+fn undo_keeps_export_boundaries_that_aged_out_of_the_photo_history() {
+    let mut s = Session::with_demo();
+    let id = s.active().unwrap();
+    let publish = |s: &mut Session, value| {
+        s.execute("develop.set", &json!({"control": "light.exposure", "value": value})).unwrap();
+        let look = s.prepare_history_export(id).unwrap();
+        s.record_history_exports(vec![look]).unwrap();
+    };
+    publish(&mut s, 1);
+    let first = s.catalog.photo(id).unwrap().history_exports[0];
+    for edit in 0..lightcraft_catalog::HISTORY_LIMIT {
+        publish(&mut s, if edit.is_multiple_of(2) { 2 } else { 1 });
+    }
+    let still_in_history =
+        |s: &Session| s.catalog.photo(id).unwrap().history.iter().any(|step| step.control.as_ref().is_some_and(|control| control.serial == first));
+    assert!(!still_in_history(&s));
+    s.undo_step().unwrap();
+    s.undo_step().unwrap();
+    assert!(still_in_history(&s));
+    s.execute("history.compress", &json!({})).unwrap();
+    assert!(still_in_history(&s));
+}
+
+#[test]
 fn compression_preserves_the_current_step_and_every_later_snapshot_across_replay() {
     let (mut s, _) = three_edits();
     let id = s.active().unwrap();

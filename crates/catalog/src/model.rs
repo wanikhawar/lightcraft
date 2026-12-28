@@ -383,7 +383,7 @@ pub struct HistoryStep {
     /// an ordinary step, trimmed like the others.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub start: bool,
-    /// Stable numeric control id supplied by the command that made this edit.
+    /// The edited control's stable string ID and the serial of this History step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control: Option<HistoryControl>,
 }

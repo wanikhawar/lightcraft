@@ -67,6 +67,17 @@ pub(crate) struct PreparedHistoryExport {
 }
 
 impl crate::Session {
+    pub(crate) fn check_export_interaction(&self, ids: &[lightcraft_catalog::PhotoId]) -> std::result::Result<(), String> {
+        if self.interaction.as_ref().is_some_and(|interaction| ids.contains(&interaction.photo)) {
+            return Err("Finish the current edit before exporting this photo.".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn has_pending_history_exports(&self) -> bool {
+        self.pending_history_exports.iter().filter_map(std::sync::Weak::upgrade).any(|look| look.library == self.library_generation())
+    }
+
     pub(crate) fn prepare_history_export(&mut self, id: lightcraft_catalog::PhotoId) -> Option<HistoryExport> {
         let photo = self.catalog.photo(id)?;
         let step = &photo.history[photo.history_index()?];
@@ -91,44 +102,72 @@ impl crate::Session {
             .map(|look| look.serial)
     }
 
-    /// Save boundaries for files that were published. Re-exporting a known look writes no catalog record.
+    /// Save boundaries for files that were published. Re-exporting a known look retries any queued save.
     pub fn record_history_exports(&mut self, exports: Vec<HistoryExport>) -> crate::Result<()> {
         use lightcraft_catalog::Op;
         let mut updates = std::collections::BTreeMap::new();
+        let mut unavailable = false;
         for HistoryExport(export) in exports {
             if export.library != self.library_generation() {
+                unavailable = true;
                 continue;
             }
-            let Some(photo) = self.catalog.photo(export.photo) else { continue };
+            let Some(photo) = self.catalog.photo(export.photo) else {
+                unavailable = true;
+                continue;
+            };
             let serials = updates.entry(export.photo).or_insert_with(|| photo.history_exports.clone());
             if !serials.contains(&export.serial) {
                 serials.push(export.serial);
             }
         }
-        let ops: Vec<_> = updates
-            .into_iter()
-            .filter_map(|(id, mut serials)| {
-                let photo = self.catalog.photo(id)?;
-                if serials.len() > lightcraft_catalog::HISTORY_LIMIT {
-                    let retained: std::collections::HashSet<_> =
-                        photo.history.iter().filter_map(|step| step.control.as_ref().map(|c| c.serial)).collect();
-                    let mut excess = serials.len() - lightcraft_catalog::HISTORY_LIMIT;
-                    serials.retain(|serial| {
-                        if excess > 0 && !retained.contains(serial) {
-                            excess -= 1;
-                            return false;
+        if !updates.is_empty() {
+            let ops: Vec<_> = updates
+                .into_iter()
+                .filter_map(|(id, mut serials)| {
+                    let photo = self.catalog.photo(id)?;
+                    if serials.len() > lightcraft_catalog::HISTORY_LIMIT {
+                        let mut retained = std::collections::HashSet::new();
+                        let mut keep = |steps: &[lightcraft_catalog::HistoryStep]| {
+                            retained.extend(steps.iter().filter_map(|step| step.control.as_ref().map(|control| control.serial)));
+                        };
+                        keep(&photo.history);
+                        let mut pending: Vec<_> = self.undo.iter().chain(&self.redo).map(|entry| &entry.op).collect();
+                        while let Some(op) = pending.pop() {
+                            match op {
+                                Op::SetHistory { id: photo, history } if *photo == id => keep(history),
+                                Op::PushHistory { id: photo, step } if *photo == id => keep(std::slice::from_ref(step)),
+                                Op::AddPhoto { photo } if photo.id == id => keep(&photo.history),
+                                Op::Batch { ops } => pending.extend(ops),
+                                _ => {}
+                            }
                         }
-                        true
-                    });
-                }
-                (photo.history_exports != serials).then_some(Op::SetHistoryExports { id, serials })
-            })
-            .collect();
-        if !ops.is_empty() {
-            self.apply_system(Op::Batch { ops })?;
+                        retained.extend(self.pending_history_export_serials(id));
+                        let mut excess = serials.len() - lightcraft_catalog::HISTORY_LIMIT;
+                        serials.retain(|serial| {
+                            if excess > 0 && !retained.contains(serial) {
+                                excess -= 1;
+                                return false;
+                            }
+                            true
+                        });
+                    }
+                    (photo.history_exports != serials).then_some(Op::SetHistoryExports { id, serials })
+                })
+                .collect();
+            if !ops.is_empty() {
+                self.apply_system(Op::Batch { ops })?;
+            }
             if self.depth == 0 {
                 self.persist()?;
+                self.flush_log()?;
             }
+            if self.library.as_ref().is_some_and(|library| library.journal().history_provenance_deferred()) {
+                return Err(crate::EngineError::NotSaved("History boundaries need the catalog format upgrade".into()));
+            }
+        }
+        if unavailable {
+            return Err(crate::EngineError::Other("The exported photo or its original library is no longer open.".into()));
         }
         Ok(())
     }

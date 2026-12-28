@@ -300,6 +300,7 @@ pub fn prepare_export(
 
 /// [`prepare_export`] for each of `ids` in order (`{seq}` = position, from 1).
 pub fn prepare_batch(session: &mut crate::Session, ids: &[lightcraft_catalog::PhotoId], o: &ExportOptions) -> Result<Vec<PreparedExport>, String> {
+    session.check_export_interaction(ids)?;
     let guard = std::sync::Arc::new(session.original_guard());
     // the whole batch goes to one dated folder: the time is read once
     let now = super::place::local_now();
@@ -837,5 +838,16 @@ pub fn export_batch(
     let items = prepare_batch(session, ids, o)?;
     let PublishedBatch { files, history } = run_batch_with_history(items, o, to, write, disk, true, &mut |_, _| true);
     let saved = session.record_history_exports(history);
-    files.and_then(|files| saved.map(|()| files).map_err(|e| e.to_string()))
+    if let Err(error) = &saved
+        && files.is_err()
+    {
+        log::warn!("History boundary not saved: {error}");
+    }
+    let mut files = files?;
+    if let Err(error) = saved
+        && let Some(file) = files.iter_mut().find(|file| file["path"].is_string())
+    {
+        file["notSaved"] = serde_json::json!(error.to_string());
+    }
+    Ok(files)
 }

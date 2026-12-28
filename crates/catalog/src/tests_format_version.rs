@@ -790,6 +790,40 @@ fn v18_and_v19_can_still_journal_source_facts_during_a_deferred_lens_upgrade() {
     }
 }
 
+#[test]
+fn history_and_ratings_can_be_saved_when_the_provenance_upgrade_is_deferred() {
+    let (base, _, _) = legacy_parts();
+    let photo = base.photos().next().unwrap();
+    let id = photo.id;
+    let files = MemStore::new();
+    files.set(SNAPSHOT, snap_at(37, &base, ""));
+    let store = || Refusing { files: files.clone(), refuse: |name| name == SNAPSHOT };
+    let (mut journal, _, _) = Journal::open(Box::new(store())).unwrap();
+    let step = HistoryStep {
+        label: "Exposure".into(),
+        settings: photo.develop.clone(),
+        start: false,
+        control: Some(crate::HistoryControl { id: "light.exposure".into(), serial: 1 }),
+    };
+    let mut ops = vec![Op::Batch {
+        ops: vec![
+            Op::PushHistory { id, step },
+            Op::Batch { ops: vec![Op::SetHistoryExports { id, serials: vec![1] }] },
+            Op::SetRating { id, rating: 4 },
+        ],
+    }];
+    assert!(journal.needs_snapshot_for(&ops));
+    journal.omit_deferred_history_provenance(&mut ops);
+    journal.append(&ops).unwrap();
+    let (_, reopened, _) = Journal::open(Box::new(store())).unwrap();
+    let photo = reopened.photo(id).unwrap();
+    assert_eq!(photo.rating, 4);
+    let step = photo.history.last().unwrap();
+    assert_eq!(step.label, "Exposure");
+    assert!(step.control.is_none());
+    assert!(photo.history_exports.is_empty());
+}
+
 /// A blocked snapshot upgrade must leave earlier features writable. Check the
 /// next format as well so a newly added field cannot borrow its predecessor's stamp.
 #[test]

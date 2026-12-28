@@ -53,12 +53,10 @@ pub fn run_batch_with_history(
     stop_on_error: bool,
     progress: &mut dyn FnMut(usize, &str) -> bool,
 ) -> PublishedBatch {
-    let mut looks: std::collections::HashMap<_, _> = items.iter().filter_map(|item| Some((item.photo, item.history.clone()?))).collect();
     let lanes = export_parallelism(items.len());
     let mut placer = Placer::new(o, to, write, disk, stop_on_error);
     let files = run_batch_with(items, &mut placer, progress, lanes);
-    let history = placer.published.into_iter().filter_map(|id| looks.remove(&id)).collect();
-    PublishedBatch { files, history }
+    PublishedBatch { files, history: placer.published }
 }
 
 /// The error of a batch of several photos whose results `files` ([`run_batch`]) are all errors: it is no success, however
@@ -111,11 +109,15 @@ fn run_scheduled(
             }
             let (photo, name, guard, source_dir, subfolder) =
                 (item.photo, item.file_name.clone(), item.guard.clone(), item.source_dir.clone(), item.subfolder.clone());
-            placer.place(photo, name, source_dir.as_deref(), Some(&subfolder), &guard, run_gated(item, None))?;
+            let history = item.history.clone();
+            if placer.place(photo, name, source_dir.as_deref(), Some(&subfolder), &guard, run_gated(item, None))? {
+                placer.published.extend(history);
+            }
         }
         return Ok(std::mem::take(&mut placer.out));
     }
-    let heads: Vec<_> = items.iter().map(|i| (i.photo, i.file_name.clone(), i.guard.clone(), i.source_dir.clone(), i.subfolder.clone())).collect();
+    let heads: Vec<_> =
+        items.iter().map(|i| (i.photo, i.file_name.clone(), i.guard.clone(), i.source_dir.clone(), i.subfolder.clone(), i.history.clone())).collect();
     let ahead = if staged { lanes.saturating_add(1).min(items.len()) } else { lanes };
     let workers = if staged { ahead } else { lanes - 1 };
     let queue = Queue {
@@ -144,12 +146,14 @@ fn run_scheduled(
             }
         }
         let placed = || {
-            for (i, (photo, name, guard, source_dir, subfolder)) in heads.into_iter().enumerate() {
+            for (i, (photo, name, guard, source_dir, subfolder, history)) in heads.into_iter().enumerate() {
                 if !progress(i, &name) {
                     break;
                 }
                 let e = queue.result(i);
-                placer.place(photo, name, source_dir.as_deref(), Some(&subfolder), &guard, e)?;
+                if placer.place(photo, name, source_dir.as_deref(), Some(&subfolder), &guard, e)? {
+                    placer.published.extend(history);
+                }
             }
             Ok::<_, String>(())
         };

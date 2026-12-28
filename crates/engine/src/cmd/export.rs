@@ -228,8 +228,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 let doc = work.run(&mut |_, _| true).map_err(|e| bad("export.contactSheet", e))?;
                 s.check_write_target(path).map_err(|e| bad("export.contactSheet", e))?;
                 crate::export::write_file(path, &doc.bytes).map_err(|e| bad("export.contactSheet", e))?;
-                s.record_history_exports(history)?;
-                Ok(json!({"path": path, "pages": doc.pages, "photos": doc.photos, "bytes": doc.bytes.len()}))
+                let mut result = json!({"path": path, "pages": doc.pages, "photos": doc.photos, "bytes": doc.bytes.len()});
+                s.not_saved_in_result = true;
+                if let Err(error) = s.record_history_exports(history) {
+                    result["notSaved"] = json!(error.to_string());
+                }
+                Ok(result)
             }
         ),
         cmd!(

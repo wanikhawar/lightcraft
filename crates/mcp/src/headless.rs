@@ -122,7 +122,6 @@ impl Headless {
         );
         let saved = self.session.record_history_exports(history);
         let files = files?;
-        saved.map_err(|e| e.to_string())?;
         if !cancelled && let Some(hook) = hook.as_mut() {
             cancelled = !hook(total, total, "");
         }
@@ -138,6 +137,9 @@ impl Headless {
             out["applePhotos"] = photos;
         }
         out["files"] = json!(files);
+        if let Err(error) = saved {
+            out["notSaved"] = json!(error.to_string());
+        }
         if let Some(w) = warning {
             out["warning"] = json!(w);
         }

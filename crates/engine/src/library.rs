@@ -1040,6 +1040,7 @@ impl Session {
     }
 
     fn open_library_at(&mut self, dir: &Path, seed_demo: bool, save_view: bool) -> Result<&LoadReport> {
+        self.check_history_exports_before_switch()?;
         #[cfg(not(target_arch = "wasm32"))]
         let whites = self.smart_whites.clone();
         #[cfg(not(target_arch = "wasm32"))]
@@ -1105,6 +1106,7 @@ impl Session {
     /// this session's catalog. Not locked: the host guards against a second opener (see
     /// [`Session::open_library`] for directories).
     pub fn open_library_in(&mut self, stores: LibraryStores, seed_demo: bool) -> Result<&LoadReport> {
+        self.check_history_exports_before_switch()?;
         #[cfg(not(target_arch = "wasm32"))]
         let whites = self.smart_whites.clone();
         self.open_stores(
@@ -1123,6 +1125,13 @@ impl Session {
             Some(lib) => Ok(&lib.report),
             None => Err(EngineError::Other("library closed while opening".into())),
         }
+    }
+
+    fn check_history_exports_before_switch(&self) -> Result<()> {
+        if self.library.is_some() && self.has_pending_history_exports() {
+            return Err(EngineError::Other("Wait for the current export to finish before switching libraries.".into()));
+        }
+        Ok(())
     }
 
     fn save_before_switch(&mut self) -> Result<()> {
@@ -1582,6 +1591,7 @@ impl Session {
         let Some(lib) = self.library.as_mut() else { return Ok(()) };
         if !self.pending_log.is_empty() {
             lib.journal.omit_deferred_recipes(&mut self.pending_log);
+            lib.journal.omit_deferred_history_provenance(&mut self.pending_log);
             let upgrade = lib.journal.needs_snapshot_for(&self.pending_log);
             if upgrade && lib.snapshot_retry_at.is_some_and(|t| web_time::Instant::now() < t) {
                 // the last snapshot failed a moment ago: the ops stay queued, the retry waits

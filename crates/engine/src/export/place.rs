@@ -158,7 +158,7 @@ pub(super) struct Placer<'a> {
     /// form may be.
     taken_folded: std::collections::HashMap<String, Vec<String>>,
     pub(super) out: Vec<serde_json::Value>,
-    pub(super) published: Vec<lightcraft_catalog::PhotoId>,
+    pub(super) published: Vec<super::HistoryExport>,
     write: &'a mut dyn FnMut(&str, &[u8]) -> Result<(), String>,
     disk: Disk<'a>,
     stop_on_error: bool,
@@ -319,7 +319,8 @@ impl<'a> Placer<'a> {
     }
 
     /// Place photo `photo`'s export result (file `name`, its original in `source_dir`): write it
-    /// and record the outcome. `Err` only when it failed and `stop_on_error` is set.
+    /// and record the outcome. Returns whether the whole file group was written. An error stops
+    /// the batch when `stop_on_error` is set.
     pub(super) fn place(
         &mut self,
         photo: lightcraft_catalog::PhotoId,
@@ -328,7 +329,7 @@ impl<'a> Placer<'a> {
         subfolder: Option<&str>,
         guard: &crate::originals::OriginalGuard,
         e: Result<Exported, String>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         use serde_json::json;
         use std::path::Path;
         let exact = self.to.exact.as_deref();
@@ -339,7 +340,7 @@ impl<'a> Placer<'a> {
             Err(err) if self.stop_on_error => return Err(err),
             Err(err) => {
                 self.out.push(json!({"photo": photo.0, "file": name, "error": err}));
-                return Ok(());
+                return Ok(false);
             }
         };
         let dir = dir.as_str();
@@ -433,12 +434,12 @@ impl<'a> Placer<'a> {
                     entry["transparencyWarning"] = json!(warning);
                 }
                 self.out.push(entry);
-                self.published.push(photo);
+                return Ok(true);
             }
             Err(err) if self.stop_on_error => return Err(err),
             Err(err) => self.out.push(json!({"photo": photo.0, "file": file, "error": err})),
         }
-        Ok(())
+        Ok(false)
     }
 }
 

@@ -1420,9 +1420,8 @@ impl Catalog {
                 let p = self.photo_mut(id)?;
                 Op::SetHistoryCursor { id, cursor: std::mem::replace(&mut p.history_cursor, cursor) }
             }
-            Op::SetHistoryExports { id, mut serials } => {
+            Op::SetHistoryExports { id, serials } => {
                 let p = self.photo_mut(id)?;
-                serials.drain(..serials.len().saturating_sub(HISTORY_LIMIT));
                 Op::SetHistoryExports { id, serials: std::mem::replace(&mut p.history_exports, serials) }
             }
             Op::AddAlbum { album } => {

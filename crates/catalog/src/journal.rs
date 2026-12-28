@@ -1606,6 +1606,50 @@ impl Journal {
         }
     }
 
+    /// Whether the current log format can carry History compression provenance.
+    pub fn history_provenance_deferred(&self) -> bool {
+        self.behind.is_some_and(|version| version < HISTORY_EXPORTS_FORMAT_VERSION)
+    }
+
+    /// Keep History edits writable in the old log. The live catalog retains provenance for its
+    /// next snapshot, and steps replayed without a control are treated as compression boundaries.
+    pub fn omit_deferred_history_provenance(&mut self, ops: &mut Vec<Op>) {
+        if !self.history_provenance_deferred() {
+            return;
+        }
+        // A snapshot already in flight might upgrade the log, but it does not hold these edits.
+        if self.snapshot_running() {
+            if let Err(e) = self.wait() {
+                log::warn!("catalog: finishing the deferred upgrade before a History edit: {e}");
+            }
+            if !self.history_provenance_deferred() {
+                return;
+            }
+        }
+        let mut pending = vec![ops];
+        while let Some(ops) = pending.pop() {
+            ops.retain(|op| !matches!(op, Op::SetHistoryExports { .. }));
+            for op in ops {
+                let steps = match op {
+                    Op::PushHistory { step, .. } => std::slice::from_mut(step),
+                    Op::SetHistory { history, .. } => history,
+                    Op::AddPhoto { photo } => {
+                        photo.history_exports.clear();
+                        &mut photo.history
+                    }
+                    Op::Batch { ops } => {
+                        pending.push(ops);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                for step in steps {
+                    step.control = None;
+                }
+            }
+        }
+    }
+
     /// Whether `ops` hold what a reader of the library's older format cannot replay, so a snapshot
     /// must upgrade it first: source facts before v18, measured lens shading before v20, smart album
     /// filters on missing metadata before v21, film notes and film rules before v25, DNG origins before v27,
@@ -1624,7 +1668,7 @@ impl Journal {
         let code = self.needs_snapshot_for_country_code();
         let sensor_promotion = behind < SENSOR_PROMOTION_FORMAT_VERSION;
         let mask_effects = behind < MASK_EFFECTS_FORMAT_VERSION;
-        let history = behind < HISTORY_EXPORTS_FORMAT_VERSION;
+        let history = self.history_provenance_deferred();
         let mut pending: Vec<_> = ops.iter().collect();
         while let Some(op) = pending.pop() {
             match op {

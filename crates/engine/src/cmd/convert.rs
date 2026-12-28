@@ -610,6 +610,9 @@ fn edit_external(s: &mut Session, p: &Value) -> Result<Value> {
         json!({"path": first["path"], "id": first["id"], "original": first["original"], "copies": copies}),
         copies.iter().all(|c| c["stacked"] == true),
     );
+    if let Some(warning) = result["copies"].as_array().into_iter().flatten().find_map(|copy| copy.get("notSaved")).cloned() {
+        result["notSaved"] = warning;
+    }
     if !not_made.is_empty() {
         result["notMade"] = Value::Array(not_made);
     }
@@ -639,6 +642,12 @@ fn edit_copy(s: &mut Session, p: &Value, id: lightcraft_catalog::PhotoId, opts: 
     let to = crate::export::Destination { dir: dir.clone(), exact: None };
     let files = crate::export::export_batch(s, &[id], opts, &to, &mut write, disk).map_err(|e| bad(C, e))?;
     let out = files.first().and_then(|entry| entry["path"].as_str()).ok_or_else(|| bad(C, "nothing was written"))?.to_string();
+    let saved = |mut result: Value| {
+        if let Some(warning) = files.first().and_then(|entry| entry.get("notSaved")) {
+            result["notSaved"] = warning.clone();
+        }
+        result
+    };
     let r = s.execute("library.import", &json!({"paths": [out]}))?;
     let Some(new) = r["imported"].get(0).and_then(Value::as_u64) else {
         // the render is the same bytes as a copy the library already has (the last one was never changed): that copy
@@ -671,13 +680,13 @@ fn edit_copy(s: &mut Session, p: &Value, id: lightcraft_catalog::PhotoId, opts: 
                     .stack_of(lightcraft_catalog::PhotoId(copy))
                     .is_some_and(|st| st.photos.contains(&id) && st.top().0 == copy && !st.collapsed);
                 let stacked = shown || stack_on_top(s, copy, id.0);
-                Ok(stacked_result(json!({"path": path, "id": copy, "original": id.0}), stacked))
+                Ok(saved(stacked_result(json!({"path": path, "id": copy, "original": id.0}), stacked)))
             }
             None => Err(bad(C, "the edit copy could not be added")),
         };
     };
     let stacked = stack_on_top(s, new, id.0);
-    Ok(stacked_result(json!({"path": out, "id": new, "original": id.0}), stacked))
+    Ok(saved(stacked_result(json!({"path": out, "id": new, "original": id.0}), stacked)))
 }
 
 /// Whether `copy` is where and as `edit_copy` names the copy of the photo called `original_name` in `dir`: in `dir`, with a
