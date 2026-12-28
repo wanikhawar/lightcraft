@@ -692,8 +692,8 @@ impl LightcraftApp {
         let library = self.session.library_generation();
         if self.live_crop_reset().is_none() {
             self.ui.pending_crop_reset = None;
-            if applied
-                && id != "develop.cancelInteraction"
+            // A command can close the interaction successfully and then fail on its own work.
+            if id != "develop.cancelInteraction"
                 && let Some(reset) = pending_reset.filter(|reset| reset.library == library)
                 && self.has_default_crop(reset.photo)
             {

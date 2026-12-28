@@ -598,6 +598,12 @@ fn crop_reset_keeps_the_full_frame_when_the_tool_remembers_a_tighter_ratio() {
 
     let r = h.request("ui.set", json!({"showFilenames": !h.app.ui.show_filenames}), T);
     assert_eq!(r["ok"], true, "{r}");
+    let (width, height) = if preset == "1x1" { (1, 1) } else { (16, 9) };
+    for ratio in [json!([width, height]), json!([f64::from(width), f64::from(height)])] {
+        let r = h.request("ui.set", json!({"cropDefaultAspect": ratio}), T);
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(h.app.crop_tool_preview().is_none(), "repeating the same ratio keeps the reset frame");
+    }
     exec(&mut h, "library.select", json!({"ids": [second.0]}));
     assert_eq!(h.app.crop_tool_aspect(), remembered, "the remembered ratio still applies to the next photo");
     assert!(h.app.crop_tool_preview().is_some());
@@ -619,6 +625,23 @@ fn crop_reset_keeps_the_full_frame_when_the_tool_remembers_a_tighter_ratio() {
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(h.app.crop_tool_default_aspect(first), Some(&ratio));
     assert!(h.app.crop_tool_preview().is_some(), "changing the remembered ratio applies it to the reset photo");
+}
+
+#[test]
+fn a_crop_reset_committed_by_a_failing_command_keeps_the_full_frame() {
+    let mut h = crop_panel();
+    let first = h.app.session.active().expect("a photo");
+    let photo = h.app.session.catalog.photo(first).expect("photo");
+    let preset = if photo.width == photo.height { "16x9" } else { "1x1" };
+    exec(&mut h, "crop.aspect", json!({"aspect": preset}));
+    exec(&mut h, "develop.beginInteraction", json!({"label": "Crop"}));
+    exec(&mut h, "crop.reset", json!({}));
+
+    let error = h.app.run_typed("library.select", json!({"ids": [first], "mode": "invalid"})).unwrap_err();
+    assert_eq!(error.kind, lightcraft_engine::ErrorKind::BadParams);
+    assert!(h.app.session.interaction_serial().is_none(), "selection committed the interaction before rejecting the mode");
+    assert_eq!(h.app.session.develop_of(first).unwrap().crop, lightcraft_develop::Crop::default());
+    assert!(h.app.crop_tool_preview().is_none(), "the committed reset keeps the full frame");
 }
 
 #[test]
