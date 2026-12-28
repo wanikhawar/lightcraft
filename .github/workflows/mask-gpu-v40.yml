@@ -1,0 +1,23 @@
+name: Verify mask Curves, grading and mixer on lavapipe
+on: [push]
+permissions:
+  contents: read
+jobs:
+  gpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0f4c94293dd69a12d1e535b2728320dcdb175bd9
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers pkg-config libfontconfig1-dev libdbus-1-dev
+      - env:
+          LIGHTCRAFT_GPU_ALLOW_SOFTWARE: "1"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          test "$(git rev-parse HEAD)" = 0f4c94293dd69a12d1e535b2728320dcdb175bd9
+          export LIGHTCRAFT_SKIP_LOG="$RUNNER_TEMP/mask-skips.jsonl"
+          cargo test -p lightcraft-gpu --test it overlapping_mask_grades_match_the_cpu -- --nocapture
+          cargo test -p lightcraft-gpu --test it mask_hsl_mixer_matches_for_legacy_and_measured_processes -- --nocapture
+          if test -s "$LIGHTCRAFT_SKIP_LOG"; then cat "$LIGHTCRAFT_SKIP_LOG"; exit 1; fi
