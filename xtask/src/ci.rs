@@ -114,6 +114,17 @@ fn doctests() -> (Command, String) {
     (c, "cargo test --no-fail-fast --workspace --doc".to_owned())
 }
 
+/// `cargo xtask ci --doctests`: the doctests alone, in the CI slot, for the gate's build job. Through
+/// xtask so cargo gets the environment `--build-tests` built in and reuses that build.
+pub(crate) fn cmd_doctests(args: &[&str]) -> Result<(), String> {
+    if args != ["--doctests"] {
+        return Err("ci: --doctests goes alone".into());
+    }
+    let (_slot, _) = acquire_ci_slot(&root(), args)?;
+    let (c, what) = doctests();
+    run(c, &what)
+}
+
 /// The bundle's test binary with the shard-map key `key` (`ci --prebuilt`).
 fn prebuilt_binary(root: &std::path::Path, dir: &std::path::Path, key: &str) -> Result<test::Binary, String> {
     let (binaries, _) = ci_prebuilt::load(root, dir, &Default::default())?;
@@ -372,7 +383,9 @@ pub(crate) fn cmd_ci(args: &[&str]) -> Result<(), String> {
                         if !workspace_extras {
                             Ok(())
                         } else if prebuilt.is_some() {
-                            eprintln!("note: --prebuilt runs no doctests (they need the build directory; the job that built the tests runs them)");
+                            eprintln!(
+                                "note: --prebuilt runs no doctests (they need the build directory: run `ci --doctests` where the tests were built)"
+                            );
                             Ok(())
                         } else {
                             test(doctests(), "test")

@@ -78,6 +78,7 @@ commands:
                   build the workspace's test targets (or the -p packages'), for TRIPLE if given, in a CI
                   slot. Collects test and package executables in DIR/bin/ and their list in
                   DIR/tests.json for `ci --shard --prebuilt`. DIR must have neither bin/ nor tests.json
+  ci --doctests   the workspace's doctests alone, in a CI slot; after --build-tests, in the same build directory
   ci --shard K/N --prebuilt DIR [-p PKG]... [--affected [--base REF]]
                   the same shard, run from the test binaries in DIR (made by --build-tests) instead of building:
                   no cargo build; the tests get NEXTEST_BIN_EXE_<name> for the binaries in DIR; -p limits the
@@ -128,6 +129,7 @@ fn main() -> ExitCode {
         Some("wasm") => cmd_wasm(),
         Some("web") => web::run(&rest),
         Some("ci") if rest.contains(&"--build-tests") => ci_prebuilt::cmd_build_tests(&root(), &rest),
+        Some("ci") if rest.contains(&"--doctests") => ci::cmd_doctests(&rest),
         Some("ci") => cmd_ci(&rest),
         Some("shard-map") => shard::cmd_shard_map(&rest),
         Some("test") => test::run(&rest),
