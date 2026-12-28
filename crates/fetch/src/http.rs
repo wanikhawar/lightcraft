@@ -750,7 +750,7 @@ mod tests_connect {
         };
         let mut server_builder = CertificateBuilder::new(server_profile, SerialNumber::from(2u32), validity, server_spki).unwrap();
         // Add the DNS SAN explicitly because the subscriber profile only stores the names.
-        server_builder.add_extension(SubjectAltName(dns_names)).unwrap();
+        server_builder.add_extension(&SubjectAltName(dns_names)).unwrap();
         let server = server_builder.build::<_, DerSignature>(&ca_key).unwrap();
 
         TestPki {
