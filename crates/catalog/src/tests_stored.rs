@@ -210,7 +210,8 @@ fn kelvin_ops() -> Vec<Op> {
 
 /// The changes a fixture's log holds: [`later_ops`], from format 7 on [`kelvin_ops`], from format 8 on a move of the
 /// History cursor, from format 9 on a preview-only recheck, from format 36 on a dated deletion and from
-/// format 37 on a photo described by a header probe and from format 38 on a mask's Curve.
+/// format 37 on a photo described by a header probe, from format 38 on a mask's Curve, and from format 39 on
+/// a mask color grade.
 fn fixture_ops(version: u32) -> Vec<Op> {
     let mut ops = later_ops();
     if version >= 7 {
@@ -253,6 +254,16 @@ fn fixture_ops(version: u32) -> Vec<Op> {
             d.masks.push(mask);
         });
         ops.push(Op::SetDevelop { id: PhotoId(10), settings, label: "Curve".into(), edited: Some("2026-10-11T10:30:00".into()) });
+    }
+    if version >= crate::journal::MASK_GRADING_FORMAT_VERSION {
+        let settings = edited(|s| {
+            let mut mask = lightcraft_develop::Mask { id: 1, ..Default::default() };
+            mask.grading.shadows.hue = 205.0;
+            mask.grading.shadows.sat = 40.0;
+            mask.set_section_enabled("grading", false);
+            s.masks.push(mask);
+        });
+        ops.push(Op::SetDevelop { id: PhotoId(9), settings, label: "Mask Color Grading".into(), edited: Some("2026-10-11T11:00:00".into()) });
     }
     ops
 }
