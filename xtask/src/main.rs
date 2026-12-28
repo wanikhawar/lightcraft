@@ -74,15 +74,17 @@ commands:
                   runs every module it doesn't list); shard 1 also runs the doctests, the GPU probe and the
                   translation gaps report. Prints how many tests each binary lists (includes ignored tests).
                   -p limits the shard to the named packages (shard 1's workspace-wide extras are then skipped)
-  ci --build-tests DIR --target TRIPLE -p PKG...
-                  build test targets for TRIPLE in a CI slot. Collects test and package executables in
-                  DIR/bin/ and their list in DIR/tests.json for `ci --shard --prebuilt`.
-                  DIR must have neither bin/ nor tests.json
-  ci --shard K/N --prebuilt DIR -p PKG... [--affected [--base REF]]
+  ci --build-tests DIR [--target TRIPLE] [-p PKG]...
+                  build the workspace's test targets (or the -p packages'), for TRIPLE if given, in a CI
+                  slot. Collects test and package executables in DIR/bin/ and their list in
+                  DIR/tests.json for `ci --shard --prebuilt`. DIR must have neither bin/ nor tests.json
+  ci --shard K/N --prebuilt DIR [-p PKG]... [--affected [--base REF]]
                   the same shard, run from the test binaries in DIR (made by --build-tests) instead of building:
-                  no cargo build; the tests get NEXTEST_BIN_EXE_<name> for the binaries in DIR; -p is required and limits the shard to those packages of DIR. Outside
-                  cargo, set CARGO_MANIFEST_DIR to the xtask directory (xtask finds the workspace from it);
-                  .cargo/config.toml's [env] entries are given to the tests unless already set
+                  no cargo build; the tests get NEXTEST_BIN_EXE_<name> for the binaries in DIR; -p limits the
+                  shard to those packages of DIR. Without -p, shard 1 runs the GPU probe and the translation
+                  gaps report from DIR, but no doctests. Outside cargo, set CARGO_MANIFEST_DIR to the xtask
+                  directory (xtask finds the workspace from it); .cargo/config.toml's [env] entries are given
+                  to the tests unless already set
   ci --shard K/N --affected [--base REF] [-p PKG]...
                   the same shard for a pull request: builds as above but runs only the tests of the packages
                   the changes since the merge base with REF (default origin/main) can affect (the changed

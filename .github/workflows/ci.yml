@@ -1,8 +1,9 @@
 name: CI
 
 # Quality gates for every push to main and every pull request, through the suite's shared gate
-# workflow in craft-common-actions: a lint leg runs `cargo xtask ci --lint` and four test legs run
-# `cargo xtask ci --shard k/4`, which together are `cargo xtask ci`. The lint leg is its own check
+# workflow in craft-common-actions: a lint leg runs `cargo xtask ci --lint`, a build job builds the
+# tests once and runs the doctests, and four test legs run its binaries with
+# `cargo xtask ci --shard k/4 --prebuilt`, which together are `cargo xtask ci`. The lint leg is its own check
 # (`gate / lint (ubuntu-24.04)`), next to `gate / gate (ubuntu-24.04)` for the shards; the nightly
 # candidate policy requires both (.github/nightly-signing-policy.json). Test builds are stripped, and
 # main runs save a rolling cache of the compiled workspace crates that pull requests restore; the
@@ -48,11 +49,22 @@ jobs:
       # #[path] or include! reaches. `diff` (gate.yml's default) checks only the files the PR adds.
       unreached-rs-mode: diff
       # The tests in 4 shards: each runs the module paths xtask/shard-map.json gives it, and shard 4 runs every test
-      # the map doesn't list, so a new test always runs (xtask/src/shard.rs). Shard 1 also runs the doctests, the
-      # GPU probe and the translation-gaps report, which the map doesn't count. Measured on #5096's first run (cold
-      # lint cache): shards 20 / 30 / 23 / 22 min, of which 10-13 compiling; lint 28 min. Rebalance with
-      # `cargo xtask shard-map` when one shard's tests take over 1.5x the others' (allow for shard 1's extra work).
+      # the map doesn't list, so a new test always runs (xtask/src/shard.rs). Shard 1 also runs the GPU probe and
+      # the translation-gaps report, which the map doesn't count. Before the shards stopped building, measured on
+      # #5096's first run (cold lint cache): shards 20 / 30 / 23 / 22 min, of which 10-13 compiling; lint 28 min.
+      # Rebalance with `cargo xtask shard-map` when one shard's tests take over 1.5x the others' (allow for shard
+      # 1's extra work).
       test-shards: 4
+      # The build job builds the whole workspace's tests once, into an archive of their binaries (xtask/src/ci_prebuilt.rs;
+      # not a nextest archive, though the shared gate names its variable so), then runs the doctests, which need
+      # the build directory.
+      archive-command: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/gate-tests"
+        cargo xtask ci --build-tests "$dir"
+        tar -C "$dir" -cf - . | zstd -T0 -3 -q -o "$NEXTEST_ARCHIVE_FILE"
+      after-archive-command: cargo test --no-fail-fast --workspace --doc
+      archive-file: gate-tests.tar.zst
       # Keep memory headroom: locally the full UI suite peaked at 14.61 GiB with four threads and 12.10 GiB with two.
       # Pull requests (not `full-ci`, not `integration-*`) run `--affected`, against the merge commit's first
       # parent, which the shallow checkout lacks until fetched. A failed fetch keeps the full shard.
@@ -65,10 +77,15 @@ jobs:
             echo "::warning::Could not fetch the PR base. Running the full shard."
           fi
         fi
-        RUST_TEST_THREADS=2 cargo xtask ci --shard "$GATE_SHARD/$GATE_SHARDS" "${affected[@]}"
+        dir="$RUNNER_TEMP/gate-tests"
+        mkdir -p "$dir"
+        tar --zstd -xf "$NEXTEST_ARCHIVE_FILE" -C "$dir"
+        rm "$NEXTEST_ARCHIVE_FILE"
+        # The bundle's own xtask, so the shard compiles nothing.
+        CARGO_MANIFEST_DIR="$PWD/xtask" RUST_TEST_THREADS=2 "$dir/bin/xtask" ci --shard "$GATE_SHARD/$GATE_SHARDS" --prebuilt "$dir" "${affected[@]}"
       # A cold build (no rolling entry to restore: the nightly run, a Cargo.lock or toolchain change) compiled for
-      # 26-33 min a shard on the fork, then ~17 min of tests; a hung test is still stopped well before the
-      # unsharded gate's 140.
+      # 26-33 min a shard on the fork, then ~17 min of tests (before the build moved to a job of its own); a hung
+      # test is still stopped well before the unsharded gate's 140.
       timeout-minutes: 80
       gate-timeout-minutes: 70
       # xtask ci runs cargo test: the demo scene cache is per process, so nextest is slower here.
@@ -79,8 +96,8 @@ jobs:
       dev-strip: true
       # CI only: drops Cargo.toml's line tables for the dev profile's workspace crates.
       dev-debug: "0"
-      # The dependency cache also keeps the compiled workspace crates as one rolling entry, saved by shard 1 on
-      # main pushes and restored by every leg, so a PR rebuilds only the crates its diff touches.
+      # The dependency cache also keeps the compiled workspace crates as one rolling entry, saved by the build job
+      # on main pushes, so a PR rebuilds only the crates its diff touches. The shards restore none.
       cache-workspace-crates: true
       # GB cap on the entry before compression; over it the largest test executables are dropped first.
       cache-max-size: "6"

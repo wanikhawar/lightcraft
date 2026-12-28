@@ -166,6 +166,12 @@ pub fn build(packages: &BTreeMap<String, Package>, then: Option<&str>) -> Result
     build_scoped(packages, &["--workspace"], &[], then).map(|(binaries, _)| binaries)
 }
 
+/// [`build`] with `extra` cargo arguments, also returning the packages' `bin` executables
+/// ([`bin_executables`]).
+pub fn build_workspace_with_bins(packages: &BTreeMap<String, Package>, extra: &[&str]) -> Result<Built, String> {
+    build_scoped(packages, &["--workspace"], extra, None)
+}
+
 /// Build only the test targets of `packages` (`-p` each) and return their test binaries: for a
 /// fresh runner that tests a few packages (`ci --shard -p`), where no workspace build is there to
 /// reuse and building every crate would cost more than the per-selection features do.
