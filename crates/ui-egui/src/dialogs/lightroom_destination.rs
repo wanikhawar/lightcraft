@@ -88,7 +88,7 @@ impl FileTypePicker {
                 choose.response.request_focus();
             }
             if !measuring(ui) && choose.clicked() {
-                match crate::lightroom_import::inspect_for_dialog(app, json!({"path": path, "typesOnly": true})) {
+                match crate::lightroom_import::inspect_for_dialog(app, json!({"path": path, "typesOnly": true}), ui.ctx()) {
                     Ok(count) => {
                         self.count = count;
                         self.starter = Some(choose.response.id);
@@ -348,13 +348,23 @@ fn selection(catalog: &str, new_library: bool, name: &str, location: &str, file_
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MigrationCheck {
     request: Value,
+    destination_revision: Option<(u64, u64)>,
     result: crate::lightroom_import::InspectionResult,
     details: Option<std::sync::Arc<str>>,
 }
 
 impl MigrationCheck {
-    fn import_block(&self, request: &Value) -> Option<&'static str> {
-        if self.request != *request {
+    fn destination_revision(app: &LightcraftApp, request: &Value) -> Option<(u64, u64)> {
+        // A new-library check starts with an empty catalog.
+        (request["into"] == "open").then(|| (app.session.library_generation(), app.session.catalog.revision))
+    }
+
+    fn matches(&self, app: &LightcraftApp, request: &Value) -> bool {
+        self.request == *request && self.destination_revision == Self::destination_revision(app, request)
+    }
+
+    fn import_block(&self, app: &LightcraftApp, request: &Value) -> Option<&'static str> {
+        if !self.matches(app, request) {
             return None;
         }
         match self.result.get() {
@@ -368,7 +378,7 @@ impl MigrationCheck {
 
     fn show(&mut self, app: &mut LightcraftApp, ui: &mut egui::Ui, request: Value, ready: bool) {
         let tr = crate::i18n::tr;
-        if self.request != request {
+        if !self.matches(app, &request) {
             *self = Self::default();
         }
         if !measuring(ui) && self.request == request && self.result.get().is_none() && app.lightroom.is_none() {
@@ -382,9 +392,10 @@ impl MigrationCheck {
             if running {
                 crate::lightroom_import::cancel_dialog_inspection(app, &self.result);
             } else {
-                let result =
-                    start_check(app, &request).unwrap_or_else(|error| std::sync::Arc::new(std::sync::OnceLock::from(json!({"error": error}))));
-                *self = Self { request, result, details: None };
+                let destination_revision = Self::destination_revision(app, &request);
+                let result = start_check(app, &request, ui.ctx())
+                    .unwrap_or_else(|error| std::sync::Arc::new(std::sync::OnceLock::from(json!({"error": error}))));
+                *self = Self { request, destination_revision, result, details: None };
             }
         }
         if self.request.is_null() {
@@ -446,7 +457,7 @@ fn report_details(report: &Value) -> String {
     details
 }
 
-fn start_check(app: &mut LightcraftApp, selection: &Value) -> Result<crate::lightroom_import::InspectionResult, String> {
+fn start_check(app: &mut LightcraftApp, selection: &Value, ctx: &egui::Context) -> Result<crate::lightroom_import::InspectionResult, String> {
     let req = Request::parse(selection)?;
     let path = selection["path"].as_str().ok_or("missing catalog path")?;
     let mut params = req.import_params(path);
@@ -457,12 +468,12 @@ fn start_check(app: &mut LightcraftApp, selection: &Value) -> Result<crate::ligh
         params["into"] = json!("new");
         params["destination"] = json!(destination);
     }
-    crate::lightroom_import::inspect_for_dialog(app, params)
+    crate::lightroom_import::inspect_for_dialog(app, params, ctx)
 }
 
-pub(crate) fn check_blocks_confirm(dialog: &Dialog) -> bool {
+pub(crate) fn check_blocks_confirm(app: &LightcraftApp, dialog: &Dialog) -> bool {
     let Dialog::LightroomDestination { catalog, new_library, name, location, file_types, migration_check, then, .. } = dialog else { return false };
-    then.is_empty() && migration_check.import_block(&selection(catalog, *new_library, name, location, file_types)).is_some()
+    then.is_empty() && migration_check.import_block(app, &selection(catalog, *new_library, name, location, file_types)).is_some()
 }
 
 /// The window's confirm button: import as chosen. "Don't ask again" is kept once a merge has
@@ -488,7 +499,7 @@ pub fn confirm(app: &mut LightcraftApp, dialog: &Dialog) -> Result<Value, String
         return Err(crate::i18n::tr("Select at least one file type.").to_owned());
     }
     if then.is_empty()
-        && let Some(reason) = migration_check.import_block(&p)
+        && let Some(reason) = migration_check.import_block(app, &p)
     {
         return Err(crate::i18n::tr(reason).to_owned());
     }
@@ -703,6 +714,24 @@ mod tests {
         for warning in warnings {
             assert!(details.lines().any(|line| line == warning));
         }
+    }
+
+    #[test]
+    fn a_pending_merge_check_cannot_block_a_changed_destination() {
+        let mut app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Default::default());
+        let request = json!({"path": "Travel.lrcat", "into": "open"});
+        let check = MigrationCheck {
+            destination_revision: MigrationCheck::destination_revision(&app, &request),
+            request: request.clone(),
+            ..Default::default()
+        };
+        assert!(check.import_block(&app, &request).is_some());
+        let photo = app.session.catalog.photos().next().unwrap();
+        let edit = lightcraft_catalog::Op::SetRating { id: photo.id, rating: (photo.rating + 1) % 6 };
+        app.session.catalog.apply(edit).unwrap();
+        assert!(check.import_block(&app, &request).is_none());
+        check.result.set(json!({"migrationPreview": {"blockingErrors": ["late result"]}})).unwrap();
+        assert!(check.import_block(&app, &request).is_none(), "a late completion cannot make the check current again");
     }
 
     /// Every combination of the setting, an empty or full library on disk or in memory, and `into`.

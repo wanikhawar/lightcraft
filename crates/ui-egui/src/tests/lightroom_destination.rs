@@ -339,6 +339,7 @@ fn keyboard_check_keeps_the_destination_and_announces_blocking_details() {
     assert_eq!(h.request("ui.key", json!({"key": "Space"}), T)["ok"], true);
     let report = import_ends(&mut h, &f.lrcat);
     assert!(report["migrationPreview"]["blockingErrors"][0].as_str().unwrap().contains(&f.lrcat()));
+    assert!(report.get("checkId").is_none(), "a dialog check is private");
     h.step();
     let tree = h.view.accesskit.as_ref().unwrap();
     assert_eq!(tree.focus, check.accesskit_id());
@@ -356,6 +357,29 @@ fn keyboard_check_keeps_the_destination_and_announces_blocking_details() {
     assert!(!f.root.join("Travel").exists());
     click(&mut h, "radio:lightroomDestination-open");
     assert!(!has(&h, "field:lightroomCheckDetails"), "the report describes the previous destination");
+}
+
+#[test]
+fn a_merge_check_is_discarded_after_the_open_catalog_changes() {
+    let f = Fixture::new("migration-check-revision");
+    let mut h = f.app(false);
+    h.app.run("file.importLightroom", json!({"path": f.lrcat()})).unwrap();
+    h.step();
+    h.step();
+    click(&mut h, "radio:lightroomDestination-open");
+    click(&mut h, "button:lightroomCheck");
+    let _ = import_ends(&mut h, &f.lrcat);
+    h.step();
+    assert!(has(&h, "field:lightroomCheckDetails"));
+    let dialog = h.app.ui.dialog.clone().unwrap();
+    assert!(crate::lightroom_destination::check_blocks_confirm(&h.app, &dialog));
+
+    let photo = h.app.session.catalog.photos().next().unwrap();
+    let edit = lightcraft_catalog::Op::SetRating { id: photo.id, rating: (photo.rating + 1) % 6 };
+    h.app.session.catalog.apply(edit).unwrap();
+    assert!(!crate::lightroom_destination::check_blocks_confirm(&h.app, &dialog), "a stale report cannot block confirmation between frames");
+    h.step();
+    assert!(!has(&h, "field:lightroomCheckDetails"), "the old report describes a different catalog revision");
 }
 
 #[test]

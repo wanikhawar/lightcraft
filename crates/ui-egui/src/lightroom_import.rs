@@ -60,6 +60,8 @@ pub struct LightroomTask {
     check_id: Option<u64>,
     /// When the dialog that asked closes, its inspection can stop.
     inspection_result: Option<std::sync::Weak<std::sync::OnceLock<Value>>>,
+    /// A synchronous caller waiting for a private inspection's terminal result.
+    inspection_waiter: Option<mpsc::Sender<Value>>,
     /// Set on a type count that decides whether a new library is made for a filtered import.
     new_library: Option<Box<NewLibraryImport>>,
     path: PathBuf,
@@ -111,6 +113,7 @@ impl LightroomTask {
             guard,
             check_id: None,
             inspection_result: None,
+            inspection_waiter: None,
             new_library: None,
             import: None,
             index_writer: None,
@@ -621,6 +624,9 @@ fn settle(app: &mut LightcraftApp, ctx: &egui::Context, task: &LightroomTask, mu
     if let Some(id) = task.check_id {
         value["checkId"] = json!(id);
     }
+    if let Some(waiting) = &task.inspection_waiter {
+        let _ = waiting.send(value.clone());
+    }
     for waiting in std::mem::take(&mut app.lightroom_waiting) {
         let _ = waiting.send(crate::control::success(value.clone()));
     }
@@ -777,17 +783,21 @@ fn result_dialog(value: &Value, summary: &str, catalog: &lightcraft_catalog::Cat
     }
 }
 
-/// Use the ordinary inspection command and its cancellable activity. Keep a
+/// Start the same inspection and cancellable activity as the command. Keep a
 /// private completion for the dialog and leave an earlier status result intact.
-pub(crate) fn inspect_for_dialog(app: &mut LightcraftApp, params: Value) -> Result<InspectionResult, String> {
-    let previous = app.lightroom_last.take();
-    let started = app.run("library.inspectLightroom", params);
-    app.lightroom_last = previous;
-    started?;
-    let task = app.lightroom.as_mut().ok_or_else(|| crate::i18n::tr("Catalog inspection did not start.").to_owned())?;
-    let result = InspectionResult::default();
-    task.inspection_result = Some(Arc::downgrade(&result));
-    Ok(result)
+pub(crate) fn inspect_for_dialog(app: &mut LightcraftApp, params: Value, ctx: &egui::Context) -> Result<InspectionResult, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (app, params, ctx);
+        Err(UNSUPPORTED_IN_BROWSER.into())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = PathBuf::from(params["path"].as_str().ok_or("missing catalog path")?);
+        let result = InspectionResult::default();
+        start_inspect(app, path, &params, ctx, Some(&result))?;
+        Ok(result)
+    }
 }
 
 pub(crate) fn cancel_dialog_inspection(app: &mut LightcraftApp, result: &InspectionResult) {
@@ -797,21 +807,31 @@ pub(crate) fn cancel_dialog_inspection(app: &mut LightcraftApp, result: &Inspect
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn start_inspect(app: &mut LightcraftApp, path: PathBuf, params: &Value, ctx: &egui::Context) -> Result<Value, String> {
+fn start_inspect(
+    app: &mut LightcraftApp,
+    path: PathBuf,
+    params: &Value,
+    ctx: &egui::Context,
+    dialog_result: Option<&InspectionResult>,
+) -> Result<Value, String> {
     busy(app)?;
     let cancel = Arc::new(AtomicBool::new(false));
     let inspection = lightcraft_engine::lightroom_job::LightroomInspection::new(&app.session, path.clone(), params).map_err(|e| e.to_string())?;
     let progress = inspection.progress();
     let (tx, rx) = mpsc::channel();
     spawn_inspect(inspection, cancel.clone(), tx, ctx.clone())?;
-    app.lightroom_last = None;
     let mut task = LightroomTask::new(&app.session, Kind::Inspect, path.clone(), cancel, progress, rx);
     let mut result = json!({"running": true, "kind": "inspect", "path": path});
-    if params["migrationPreview"] == true {
-        static NEXT_CHECK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let id = NEXT_CHECK.fetch_add(1, Ordering::Relaxed);
-        task.check_id = Some(id);
-        result["checkId"] = json!(id);
+    if let Some(dialog_result) = dialog_result {
+        task.inspection_result = Some(Arc::downgrade(dialog_result));
+    } else {
+        app.lightroom_last = None;
+        if params["migrationPreview"] == true {
+            static NEXT_CHECK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let id = NEXT_CHECK.fetch_add(1, Ordering::Relaxed);
+            task.check_id = Some(id);
+            result["checkId"] = json!(id);
+        }
     }
     app.lightroom = Some(task);
     Ok(result)
@@ -885,7 +905,7 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value, ctx: &egui::Context
             return Ok(app.lightroom.as_ref().map(LightroomTask::status).or_else(|| app.lightroom_last.clone()).unwrap_or(Value::Null));
         }
         let Some(path) = path else { return Err("missing `path`".into()) };
-        let result = if id == "library.inspectLightroom" { start_inspect(app, path, p, ctx) } else { start_import(app, path, p, ctx) }?;
+        let result = if id == "library.inspectLightroom" { start_inspect(app, path, p, ctx, None) } else { start_import(app, path, p, ctx) }?;
         if wait {
             return wait_for(app, ctx, std::time::Duration::from_secs(600));
         }
@@ -1136,6 +1156,11 @@ fn finish(app: &mut LightcraftApp, ctx: &egui::Context, mut task: LightroomTask,
 /// Wait for a task in control/headless mode while still applying owner-thread completion.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn wait_for(app: &mut LightcraftApp, ctx: &egui::Context, timeout: std::time::Duration) -> Result<Value, String> {
+    let inspection = app.lightroom.as_mut().filter(|task| task.inspection_result.is_some()).map(|task| {
+        let (tx, rx) = mpsc::channel();
+        task.inspection_waiter = Some(tx);
+        rx
+    });
     let start = std::time::Instant::now();
     while app.lightroom.is_some() {
         tick(app, ctx);
@@ -1143,6 +1168,9 @@ pub fn wait_for(app: &mut LightcraftApp, ctx: &egui::Context, timeout: std::time
             return Err("timed out waiting for Lightroom task".into());
         }
         std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    if let Some(inspection) = inspection {
+        return inspection.try_recv().map_err(|_| "Lightroom inspection ended without a result".to_owned());
     }
     Ok(app.lightroom_last.clone().unwrap_or(Value::Null))
 }
@@ -1189,6 +1217,23 @@ mod tests {
         tx.send(Message::Inspected(Ok(json!({"migrationPreview": {}})))).unwrap();
         h.step();
         assert_eq!(result.get().unwrap()["cancelled"], true, "a result already on its way still ends as cancelled");
+    }
+
+    #[test]
+    fn waiting_for_a_dialog_check_preserves_the_previous_import_report() {
+        let mut app = LightcraftApp::new(lightcraft_engine::Session::new(), Default::default());
+        let (tx, rx) = mpsc::channel();
+        let mut task = LightroomTask::new(&app.session, Kind::Inspect, "fixture.lrcat".into(), Default::default(), Default::default(), rx);
+        let result = InspectionResult::default();
+        task.inspection_result = Some(Arc::downgrade(&result));
+        app.lightroom = Some(task);
+        let previous = json!({"path": "Earlier.lrcat", "imported": 4});
+        app.lightroom_last = Some(previous.clone());
+        tx.send(Message::Inspected(Ok(json!({"migrationPreview": {"additions": 1}})))).unwrap();
+
+        let returned = command(&mut app, "library.inspectLightroom", &json!({"status": true, "wait": true}), &egui::Context::default()).unwrap();
+        assert_eq!(result.get(), Some(&returned));
+        assert_eq!(app.lightroom_last, Some(previous));
     }
 
     /// Index writes after batches of virtual copies run one at a time, in order; a newer one
