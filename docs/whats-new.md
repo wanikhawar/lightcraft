@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Color Mixer for masks
+- Adjust Hue, Saturation and Luminance in eight color bands inside a mask. The section eye bypasses the mixer while keeping its settings.
+
 ### Lens database profiles fill the frame
 - A lens database profile whose distortion correction stretches the frame past its edges (for example a zoom at its
   long end) now zooms the corrected photo in to fill the frame, as the cameras' own corrections do. It used to leave

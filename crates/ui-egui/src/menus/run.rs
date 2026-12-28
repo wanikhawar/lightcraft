@@ -42,6 +42,7 @@ fn panel(app: &mut LightcraftApp, ctx: &egui::Context, p: RightPanel, name: &str
         app.ui.tool.clear();
     }
     app.ui.note_right();
+    crate::panels::masking::mixer::frame_begin(app, ctx);
     app.end_drag();
     Ok(Value::Null)
 }
@@ -1890,6 +1891,8 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
                 }
                 if app.ui.right == Crop {
                     app.apply_crop_preview();
+                } else if app.ui.right == Masking {
+                    crate::panels::masking::mixer::cancel(app, ctx);
                 }
                 app.end_drag();
                 app.ui.tool.clear();

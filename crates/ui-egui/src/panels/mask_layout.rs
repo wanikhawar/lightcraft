@@ -52,7 +52,13 @@ pub(super) fn groups(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId,
     if app.session.active() == Some(photo) && app.session.active_mask == Some(m.id) {
         ui.push_id((super::mixer::GROUP, app.session.library_generation(), photo, m.id), |ui| {
             if group_header(app, ui, m, (super::mixer::GROUP, "Color Mixer", "mixer"), !m.mixer.is_neutral(), true) {
-                super::mixer::show(app, ui, photo, m.id);
+                let bw = app.session.develop_of(photo).is_some_and(|d| crate::is_bw(&d));
+                if bw {
+                    egui::Frame::NONE.inner_margin(crate::widgets::panel_row(ui)).show(ui, |ui| {
+                        ui.label(crate::i18n::tr("Color Mixer has no effect on black-and-white photos."));
+                    });
+                }
+                ui.add_enabled_ui(!bw, |ui| super::mixer::show(app, ui, photo, m.id));
             }
         });
     }

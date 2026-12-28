@@ -94,3 +94,21 @@ fn malformed_mixer_edits_do_not_change_the_mask_or_history() {
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(s.develop_of(photo).unwrap().masks[0].mixer.is_neutral());
 }
+
+#[test]
+fn resetting_adjustment_sliders_can_reset_the_mixer_in_the_same_undo_step() {
+    let mut s = Session::with_demo();
+    let photo = s.active().unwrap();
+    let id = s.execute("mask.add", &json!({"kind": "radial"})).unwrap()["activeMask"].clone();
+    let mut mixer = Mixer::default();
+    mixer.red.sat = 30.0;
+    s.execute(SET, &json!({"id": id, "section": "mixer", "value": mixer})).unwrap();
+    s.execute("mask.adjust", &json!({"id": id, "values": {"exposure": 1.0}})).unwrap();
+    let before = s.develop_of(photo).unwrap();
+    s.execute("mask.adjust", &json!({"id": id, "values": {"exposure": 0.0}, "resetMixer": true})).unwrap();
+    let after = s.develop_of(photo).unwrap();
+    assert!(after.masks[0].mixer.is_neutral());
+    assert!(after.masks[0].adjust.exposure < before.masks[0].adjust.exposure);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.develop_of(photo).unwrap().masks, before.masks);
+}
