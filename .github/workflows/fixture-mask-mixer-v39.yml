@@ -1,0 +1,33 @@
+name: Generate catalog format 39 mask mixer fixtures
+
+on:
+  push:
+    branches: [scratch/reviews-7266-fixtures-v39]
+
+permissions:
+  contents: read
+
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Generate and read back the catalog fixture
+        run: |
+          fixture_dir=crates/catalog/src/fixtures
+          truncate -s 0 "$fixture_dir/v39-catalog.snap.json" "$fixture_dir/v39-catalog.log.jsonl"
+          cargo test --locked -p lightcraft-catalog tests_stored::write_this_formats_fixture -- --exact --ignored
+          test -s "$fixture_dir/v39-catalog.snap.json"
+          test -s "$fixture_dir/v39-catalog.log.jsonl"
+          cargo test --locked -p lightcraft-catalog tests_format_version::every_format_has_a_fixture_that_opens_as_it_was -- --exact
+          cd "$fixture_dir"
+          sha256sum v39-catalog.snap.json v39-catalog.log.jsonl > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lightcraft-mask-mixer-v39-fixtures
+          if-no-files-found: error
+          path: |
+            crates/catalog/src/fixtures/v39-catalog.snap.json
+            crates/catalog/src/fixtures/v39-catalog.log.jsonl
+            crates/catalog/src/fixtures/SHA256SUMS
