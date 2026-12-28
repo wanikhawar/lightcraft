@@ -63,7 +63,8 @@ jobs:
         dir="$RUNNER_TEMP/gate-tests"
         cargo xtask ci --build-tests "$dir"
         tar -C "$dir" -cf - . | zstd -T0 -3 -q -o "$NEXTEST_ARCHIVE_FILE"
-      after-archive-command: cargo test --no-fail-fast --workspace --doc
+      # Through xtask, so cargo gets the environment the build had and nothing recompiles.
+      after-archive-command: cargo xtask ci --doctests
       archive-file: gate-tests.tar.zst
       # Keep memory headroom: locally the full UI suite peaked at 14.61 GiB with four threads and 12.10 GiB with two.
       # Pull requests (not `full-ci`, not `integration-*`) run `--affected`, against the merge commit's first
