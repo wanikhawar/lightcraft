@@ -1234,6 +1234,42 @@ fn a_warped_depth_range_ignores_blank_canvas_even_when_inverted() {
 }
 
 #[test]
+fn blank_warp_corners_do_not_bypass_depth_edge_filtering() {
+    let (w, h) = (128, 64);
+    let mut frame = frame(w, h);
+    let mut warp = crate::optics::Warp::identity(w as f64, h as f64);
+    warp.k1 = 0.5;
+    let o2t = frame.out_to_oriented(w, h);
+    assert!(!warp.covers(&o2t, 0, 0) && warp.covers(&o2t, w / 2, h / 2));
+    frame.warp = Some(warp);
+
+    let mut s = depth_settings(false);
+    let ramp: Vec<_> = (0..64).map(|i| (i % 8) as f32 / 7.0).collect();
+    s.depth_map = Some(SegMask::from_depth(8, &ramp));
+    s.masks[0].components[0].shape = MaskShape::DepthRange { lo: 0.0, hi: 0.45, feather: 0.1 };
+    let mattes = with_depth(None, &s);
+    let img = Rgb32f::new(w, h);
+    let flat = Plane::new(w, h);
+    let edge = Plane::from_fn(w, h, |x, _| if x < w / 2 { 0.0 } else { 4.0 });
+    let alpha = |guide| evaluate_one(&s.masks[0], &frame, w, h, &img, guide, 0.0, mattes.as_deref());
+    let guided = alpha(&edge);
+    let contrast = |alpha: &Plane| alpha.get(w / 2 - 1, h / 2) - alpha.get(w / 2, h / 2);
+    assert!(contrast(&guided) > contrast(&alpha(&flat)) + 0.05, "the depth selection snaps to the luma edge");
+    assert_eq!(guided.get(0, 0), 0.0, "the padded depth never selects the blank canvas");
+}
+
+#[test]
+fn a_hidden_depth_overlay_still_needs_the_full_guide() {
+    let mut s = depth_settings(false);
+    s.masks[0].visible = false;
+    let f = frame(64, 32);
+    assert!(depth_reads_context(&s, &f, 64), "the hidden mask can be selected as an overlay");
+    assert!(!depth_reads_context(&s, &f, 16), "a finer depth grid does not need a guide");
+    s.depth_map = None;
+    assert!(!depth_reads_context(&s, &f, 64), "without a map there is no depth filter");
+}
+
+#[test]
 fn a_square_depth_grid_averages_over_the_short_photo_axis() {
     let f = frame(64, 16);
     let depth = Plane::from_fn(32, 32, |_, y| if y % 8 < 2 { 0.0 } else { 1.0 });

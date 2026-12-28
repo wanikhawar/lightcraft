@@ -670,7 +670,7 @@ impl crate::Session {
         );
         let ppl = frame.px_per_long(full_w);
         let clipped = window.clamped(full_w, full_h);
-        if (clipped.w < full_w || clipped.h < full_h) && lightcraft_pipeline::masks::depth_reads_context(&job.settings, &frame, full_w, full_h) {
+        if (clipped.w < full_w || clipped.h < full_h) && lightcraft_pipeline::masks::depth_reads_context(&job.settings, &frame, full_w) {
             return None;
         }
         lightcraft_pipeline::spots::window_for_reads_checked(&job.settings, &frame, full_w, full_h, ppl, clipped)?;

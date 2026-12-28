@@ -838,18 +838,17 @@ pub(crate) fn shape_alpha_with(
             {
                 out = depth_samples(depth, frame, w, h);
                 let cell = depth_cell_px(depth, frame, w);
-                // Blank warp pixels have no depth and cannot participate in the guided filter.
-                if cell >= 1.0 && out.data.iter().all(|v| v.is_finite()) {
+                if cell >= 1.0 {
                     let (_, log_l) = guide?;
                     guided_cross_fast(log_l, &mut out, (SEG_WINDOW * cell) as f32, SEG_EPS, |_| 1.0);
                 }
                 // (bounded, so a hostile value can't turn the transitions into NaN)
                 let (lo, hi) = ((*lo as f32).clamp(-10.0, 10.0), (*hi as f32).clamp(-10.0, 10.0));
                 let f = if feather.is_nan() { 1e-3 } else { (*feather as f32).clamp(1e-3, 10.0) };
-                map_rows(&mut out, |v| {
+                map_covered_depth(&mut out, frame, |v| {
                     // (the guided filter can overshoot the map's range)
                     let d = v.clamp(0.0, 1.0);
-                    *v = if d.is_finite() { smooth(lo - f, lo, d) * (1.0 - smooth(hi, hi + f, d)) } else { 0.0 };
+                    if d.is_finite() { smooth(lo - f, lo, d) * (1.0 - smooth(hi, hi + f, d)) } else { 0.0 }
                 });
             }
         }
@@ -960,11 +959,11 @@ fn depth_cell_px(depth: &Plane, frame: &Frame, w: usize) -> f64 {
     frame.px_per_long(w) / depth.width.max(1) as f64
 }
 
-/// Depth ranges that need a full image guide for loupe rendering.
-pub fn depth_reads_context(s: &DevelopSettings, frame: &Frame, w: usize, h: usize) -> bool {
-    s.depth_map.as_ref().is_some_and(|map| {
-        map.rect.is_none() && map.side > 0 && frame.px_per_long(w) >= f64::from(map.side) && evaluated(&s.masks, frame, w, h).any(selects_by_depth)
-    })
+/// Depth ranges that need a full image guide for loupe rendering. Hidden masks can still be shown as overlays.
+pub fn depth_reads_context(s: &DevelopSettings, frame: &Frame, w: usize) -> bool {
+    s.depth_map
+        .as_ref()
+        .is_some_and(|map| map.rect.is_none() && map.side > 0 && frame.px_per_long(w) >= f64::from(map.side) && s.masks.iter().any(selects_by_depth))
 }
 
 fn depth_samples(depth: &Plane, frame: &Frame, w: usize, h: usize) -> Plane {
@@ -988,11 +987,12 @@ fn depth_samples(depth: &Plane, frame: &Frame, w: usize, h: usize) -> Plane {
     let mut out = Plane::new(w, h);
     for_rows(&mut out.data, w, |y, row| {
         for (x, v) in row.iter_mut().enumerate() {
-            let source = match &frame.warp {
-                Some(warp) => warp.frame(&o2t, x, y).map(|(_, source)| source),
-                None => Some(o2t.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5))),
-            };
-            *v = source.map_or(f32::NAN, |s| bilinear(base, s.x as f32 * sx, s.y as f32 * sy));
+            let p = o2t.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
+            let source = frame.warp.as_ref().map_or(p, |warp| warp.corrected_to_source(warp.to_corrected(p), 1));
+            // Extend the edge depth into the blank canvas so the guide can still filter the photo.
+            // Undefined warp coordinates use the centre as padding.
+            let s = if source.x.is_nan() || source.y.is_nan() { Point::new(frame.ow * 0.5, frame.oh * 0.5) } else { source };
+            *v = bilinear(base, s.x as f32 * sx, s.y as f32 * sy);
         }
     });
     out
@@ -1000,18 +1000,23 @@ fn depth_samples(depth: &Plane, frame: &Frame, w: usize, h: usize) -> Plane {
 
 /// Invert a component over its valid support. Blank warp pixels have no depth in either selection.
 pub fn invert_component_alpha(alpha: &mut Plane, shape: &MaskShape, frame: &Frame, has_depth: bool) {
-    if has_depth
-        && matches!(shape, MaskShape::DepthRange { .. })
-        && let Some(warp) = &frame.warp
-    {
+    if has_depth && matches!(shape, MaskShape::DepthRange { .. }) {
+        map_covered_depth(alpha, frame, |v| 1.0 - v);
+    } else {
+        map_rows(alpha, |v| *v = 1.0 - *v);
+    }
+}
+
+fn map_covered_depth(alpha: &mut Plane, frame: &Frame, f: impl Fn(f32) -> f32 + Sync + Send) {
+    if let Some(warp) = &frame.warp {
         let o2t = frame.out_to_oriented(alpha.width, alpha.height);
         for_rows(&mut alpha.data, alpha.width, |y, row| {
             for (x, v) in row.iter_mut().enumerate() {
-                *v = if warp.covers(&o2t, x, y) { 1.0 - *v } else { 0.0 };
+                *v = if warp.covers(&o2t, x, y) { f(*v) } else { 0.0 };
             }
         });
     } else {
-        map_rows(alpha, |v| *v = 1.0 - *v);
+        map_rows(alpha, |v| *v = f(*v));
     }
 }
 
