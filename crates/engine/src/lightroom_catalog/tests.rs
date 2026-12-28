@@ -2738,7 +2738,7 @@ fn migration_preview_matches_selected_import_and_reimport_without_saving() {
         (
             "Adobe_imageDevelopSettings",
             "id_local INTEGER PRIMARY KEY, image, text",
-            vec![vec![N, I(1), T("s = { Exposure2012 = 0.5, CameraProfile = \"Example\" }".into())]],
+            vec![vec![N, I(1), T("s = { Exposure2012 = -0.75, CameraProfile = \"Example\" }".into())]],
         ),
         (
             "AgLibraryCollection",
@@ -2796,6 +2796,9 @@ fn migration_preview_matches_selected_import_and_reimport_without_saving() {
     assert!(imported["mapping"]["4"].is_null(), "excluded image is absent");
     assert_eq!(album_named(&s, "Picks").photos.len(), 1);
     let master = PhotoId(imported["mapping"]["1"].as_u64().unwrap());
+    assert_eq!(s.catalog.photo(master).unwrap().develop.light.exposure, -0.75, "the edited catalog row takes precedence over the sidecar's +0.50");
+    assert_eq!(imported["preservedExistingEdits"], 0, "the sidecar was read during this import");
+    assert!(imported["unmapped"]["1"].as_array().unwrap().iter().any(|note| note.as_str() == Some("CameraProfile")), "{imported}");
     s.commit("Rate", Op::SetRating { id: master, rating: 5 }).unwrap();
     let pending = s.pending_log.len();
     let before = library_state(&s);

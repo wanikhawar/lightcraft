@@ -2302,13 +2302,13 @@ impl LightroomApply {
             kept |= offline_import_defaults(s, &mut p, offline && src.untouched);
             ids.insert(src.source_id, p.id);
             indexed_photos.insert(identity, p.id.0);
-            let keep_develop = existing_id.is_some() && stored_edited && !self.update_existing;
+            // The file step can mark a new record edited when it reads a sidecar. Only edits
+            // already in the library, including edits on a record promoted from Local, are protected.
+            let keep_develop = existing_id.is_some() && stored_edited && !new_file && !self.update_existing;
             // (with the settings, the record of the profile they had when another app's sidecar was read: it describes
             // the settings the photo has, so it stays as it was when the library's own are kept)
             let previous_develop = (p.develop.clone(), p.edited.clone(), p.sidecar_read_profile.clone(), kept);
-            // (not an original this import just added: its sidecar's settings are no edits it had before. A record promoted
-            // from Local was there before, with its edits.)
-            if keep_develop && !new_file {
+            if keep_develop {
                 preserved.insert(p.id);
             }
             // the catalog's settings replace the photo's, and an untouched photo's are a file import's (one this run just
