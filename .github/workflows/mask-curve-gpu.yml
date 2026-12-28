@@ -1,0 +1,22 @@
+name: Mask curve GPU equivalence
+on: [push]
+permissions:
+  contents: read
+jobs:
+  curves:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6bab011ca0e49185cfdca80fbe95ed7aad7a92a7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers pkg-config libfontconfig1-dev libdbus-1-dev
+      - env:
+          LIGHTCRAFT_GPU_ALLOW_SOFTWARE: "1"
+          LIGHTCRAFT_SKIP_LOG: ${{ runner.temp }}/curve-skips.jsonl
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          cargo test -p lightcraft-gpu --test it local_curves_render_on_the_gpu -- --nocapture
+          cargo test -p lightcraft-gpu --test it gpu_matches_cpu -- --nocapture
+          if test -s "$LIGHTCRAFT_SKIP_LOG"; then cat "$LIGHTCRAFT_SKIP_LOG"; exit 1; fi
