@@ -2,8 +2,8 @@ name: CI
 
 # Quality gates for every push to main and every pull request, through the suite's shared gate
 # workflow in craft-common-actions: a lint leg runs `cargo xtask ci --lint`, a build job builds the
-# tests once and runs the doctests, and four test legs run its binaries with
-# `cargo xtask ci --shard k/4 --prebuilt`, which together are `cargo xtask ci`. The lint leg is its own check
+# tests once and runs the doctests, and eight test legs run its binaries with
+# `cargo xtask ci --shard k/8 --prebuilt`, which together are `cargo xtask ci`. The lint leg is its own check
 # (`gate / lint (ubuntu-24.04)`), next to `gate / gate (ubuntu-24.04)` for the shards; the nightly
 # candidate policy requires both (.github/nightly-signing-policy.json). Test builds are stripped, and
 # main runs save a rolling cache of the compiled workspace crates that pull requests restore; the
@@ -48,13 +48,13 @@ jobs:
       # The lint leg also runs gate.yml's unreached-Rust-files check: a PR fails when it adds a .rs file no mod,
       # #[path] or include! reaches. `diff` (gate.yml's default) checks only the files the PR adds.
       unreached-rs-mode: diff
-      # The tests in 4 shards: each runs the module paths xtask/shard-map.json gives it, and shard 4 runs every test
+      # The tests in 8 shards: each runs the module paths xtask/shard-map.json gives it, and shard 8 runs every test
       # the map doesn't list, so a new test always runs (xtask/src/shard.rs). Shard 1 also runs the GPU probe and
       # the translation-gaps report, which the map doesn't count. Before the shards stopped building, measured on
       # #5096's first run (cold lint cache): shards 20 / 30 / 23 / 22 min, of which 10-13 compiling; lint 28 min.
       # Rebalance with `cargo xtask shard-map` when one shard's tests take over 1.5x the others' (allow for shard
       # 1's extra work).
-      test-shards: 4
+      test-shards: 8
       # The build job builds the whole workspace's tests once, into an archive of their binaries (xtask/src/ci_prebuilt.rs;
       # not a nextest archive, though the shared gate names its variable so), then runs the doctests, which need
       # the build directory.
