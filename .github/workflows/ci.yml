@@ -89,6 +89,7 @@ jobs:
       cache-drop-executables: lightcraft lightcraft-cli lightcraft-web
       # The saving leg deletes the entries its new one replaces, so old ones don't fill the 10 GB budget.
       cache-replace: true
+      cache-save-on-dispatch: true
       # The nightly run restores nothing and builds from source: a safety net for restored source mtimes.
       cold-build: ${{ github.event_name == 'schedule' }}
       packages: >-
