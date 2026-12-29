@@ -4435,3 +4435,4 @@ pub(crate) fn orientation_change(from: lightcraft_geom::Orientation, to: lightcr
 mod tests_upright;
 
 // scratch: touch lightcraft-engine for a warm timing run
+// scratch: second warm timing run
