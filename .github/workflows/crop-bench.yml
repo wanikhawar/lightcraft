@@ -1,0 +1,41 @@
+name: crop-bench
+on: { push: { branches: ['ci/crop-bench*'] } }
+permissions: { contents: read }
+jobs:
+  scans:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy: { matrix: { shard: [0, 1, 2, 3] } }
+    steps:
+      - uses: actions/checkout@v4
+      - id: c
+        uses: actions/cache@v4
+        with: { path: px, key: 'cropscans-v1-${{ matrix.shard }}' }
+      - if: steps.c.outputs.cache-hit != 'true'
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libraw-bin python3-numpy
+          export PATH=$PATH:/usr/lib/libraw; which dcraw_emu
+          mkdir -p px dng
+          python3 -c "import json;print('\n'.join(sorted(json.load(open('cropbench/truth.json')))))" | awk "NR%4==${{ matrix.shard }}" > list
+          xargs -P 4 -I{} curl -sSfL --retry 5 -o dng/{} https://github.com/FotoFieber/lightcraft-filmscan-corpus/releases/download/v1/{} < list
+          python3 cropbench/prep.py dng px; test $(ls px/*.px | wc -l) = $(wc -l < list)
+      - run: |
+          cp -r crates/film /tmp/film-new; cd cropbench
+          cargo build --release -q && cp target/release/bench /tmp/new
+          git -C .. fetch -q --depth 1 origin "$(cat base.txt)" && git -C .. checkout -q FETCH_HEAD -- crates/film && rm -f ../crates/film/src/border.rs
+          cargo build --release -q && cp target/release/bench /tmp/old; cd ..
+          for m in auto holder; do /tmp/new px new-$m-${{ matrix.shard }}.csv $m; /tmp/old px old-$m-${{ matrix.shard }}.csv $m; done
+      - uses: actions/upload-artifact@v4
+        with: { name: 'csv-${{ matrix.shard }}', path: '*-*-*.csv' }
+  score:
+    needs: scans
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: ., merge-multiple: true }
+      - run: |
+          for v in new old; do for m in auto holder; do cat $v-$m-*.csv | sort > $v-$m.csv; grep -E '^ex[0-9]*[13579],' $v-$m.csv > $v-$m-odd.csv; grep -E '^ex[0-9]*[02468],' $v-$m.csv > $v-$m-even.csv; done; done
+          for m in auto holder; do echo "##### $m HELD OUT (odd)"; python3 cropbench/score.py new-$m-odd.csv old-$m-odd.csv --held; echo "##### $m TUNED (even)"; python3 cropbench/score.py new-$m-even.csv old-$m-even.csv; echo "##### $m ALL"; python3 cropbench/score.py new-$m.csv old-$m.csv --held; done
+          echo "##### even detail"; python3 cropbench/score.py new-auto-even.csv - -v | grep '^ex'

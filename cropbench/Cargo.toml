@@ -1,0 +1,9 @@
+[package]
+name = "bench"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+lightcraft-film = { path = "../crates/film" }
+[workspace]
+[profile.release]
+debug = false
