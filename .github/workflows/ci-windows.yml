@@ -11,8 +11,8 @@ name: CI (Windows)
 # tests.
 #
 # The Windows test binaries are cross-compiled once on a Linux runner, as is Windows clippy, so no
-# Windows runner spends time compiling: a clippy lint leg and a build leg on Linux, then 4 test
-# shards on windows-latest that only run the prebuilt binaries (`ci --shard K/4 --prebuilt`, which
+# Windows runner spends time compiling: a clippy lint leg and a build leg on Linux, then 8 test
+# shards on windows-latest that only run the prebuilt binaries (`ci --shard K/8 --prebuilt`, which
 # reuses xtask/shard-map.json limited to these packages with `-p`). It is a local reusable
 # workflow, windows-xwin-gate.yml, not craft-common-actions' gate.yml (which AGENTS.md says
 # workflows should call): that gate builds and tests on the same OS. PhotoCraft does the same.

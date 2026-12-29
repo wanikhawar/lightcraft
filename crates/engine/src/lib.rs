@@ -4433,3 +4433,5 @@ pub(crate) fn orientation_change(from: lightcraft_geom::Orientation, to: lightcr
 
 #[cfg(test)]
 mod tests_upright;
+
+// scratch: touch lightcraft-engine for a warm timing run (eight shards)
