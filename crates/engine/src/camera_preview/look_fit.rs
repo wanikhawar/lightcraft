@@ -45,6 +45,9 @@ pub(super) fn fit_preview_with(
     // Without a profile, a model with measured spectral matrices gives its partial look their colour (`fit_partial`).
     let measured = if profile.is_none() { measured_colour(raw, transform) } else { None };
     let context = FitContext::new(&sensor, &reference, &clipped, jpeg_space, dro, policy);
+    if std::env::var_os("DIAG_NARROW").is_some() {
+        diag_narrow(&sensor, &reference, &clipped);
+    }
     let fitted = fit_look_with(&sensor, &reference, &clipped, colour.clone(), &context, measured);
     let tone_only = |colour| {
         let unclipped = without_clipped(&sensor, &clipped);
@@ -541,4 +544,69 @@ pub(super) fn apply_vignetting(sensor: &mut Rgb32f, vignette: &lightcraft_develo
 pub(super) fn correct_vignetting(sensor: &mut Rgb32f, lens: Option<&lightcraft_develop::EmbeddedLens>, orientation: lightcraft_geom::Orientation) {
     let Some(vignette) = lens.and_then(|l| l.vignette) else { return };
     apply_vignetting(sensor, &vignette, ProxyFrame::new(orientation), 1.0);
+}
+
+fn diag_narrow(sensor: &Rgb32f, reference: &Rgb32f, clipped: &[bool]) {
+    use super::pairs::{displayed, fit_partial_narrow, luma};
+    let all: Vec<([f32; 3], [f32; 3])> = sensor
+        .data
+        .iter()
+        .zip(&reference.data)
+        .zip(clipped)
+        .filter(|((x, y), c)| !**c && x.iter().all(|v| v.is_finite() && *v > 0.001) && y.iter().all(|v| v.is_finite()) && (0.003..0.98).contains(&luminance_2020(**y)))
+        .map(|((x, y), _)| (*x, *y))
+        .collect();
+    let l = |x: &[f32; 3]| luma(x.map(f64::from));
+    let mut order: Vec<f64> = all.iter().map(|p| l(&p.0)).collect();
+    order.sort_by(f64::total_cmp);
+    if order.len() < 1000 {
+        eprintln!("DIAG skip {}", order.len());
+        return;
+    }
+    for q in [0.25, 0.5, 0.75] {
+        let c = order[(order.len() as f64 * q) as usize];
+        let band: Vec<_> = all.iter().filter(|p| (c / 1.06..c * 1.06).contains(&l(&p.0))).collect();
+        if band.len() < 40 {
+            eprintln!("DIAG q={q} thin {}", band.len());
+            continue;
+        }
+        let (mut s, mut r) = (sensor.clone(), sensor.clone());
+        for i in 0..s.data.len() {
+            let p = band[i % band.len()];
+            s.data[i] = p.0;
+            r.data[i] = p.1;
+        }
+        let Some(look) = fit_partial_narrow(&s, &r, &FitContext::default(), None) else {
+            eprintln!("DIAG q={q} refused level={:.3}", band.iter().map(|p| l(&p.1)).sum::<f64>() / band.len() as f64);
+            continue;
+        };
+        let (lo, hi) = ((c / 1.06) as f32, (c * 1.06) as f32);
+        let bare = CameraTone::new(std::array::from_fn(|i| {
+            let x = lo * (hi / lo).powf(i as f32 / 31.0);
+            [x, look.tone.apply(x)]
+        }))
+        .and_then(|t| t.with_chroma(*look.tone.chroma()))
+        .map(|t| ToneMap::camera(&t, 0.0, 0.0, 0.0));
+        let (map, neutral) = (ToneMap::camera(&look.tone, 0.0, 0.0, 0.0), ToneMap::new(0.0, 0.0, 0.0));
+        let e = |v: f64| v.max(0.0).powf(1.0 / 2.2);
+        let rms = |f: &dyn Fn([f64; 3]) -> [f64; 3], keep: &dyn Fn(f64) -> bool| {
+            let (mut sum, mut n) = (0.0, 0.0);
+            for (x, y) in all.iter().filter(|p| keep(l(&p.0))) {
+                let p = f(x.map(f64::from));
+                sum += (0..3).map(|k| (e(p[k]) - e(f64::from(y[k]))).powi(2)).sum::<f64>();
+                n += 3.0;
+            }
+            (sum / f64::max(n, 1.0)).sqrt()
+        };
+        let looked = |x: [f64; 3]| displayed(look.matrix.apply(x), &map);
+        let plain = |x: [f64; 3]| displayed(x, &neutral);
+        let bared = |x: [f64; 3]| bare.as_ref().map_or([9.0; 3], |m| displayed(look.matrix.apply(x), m));
+        for (part, keep) in [
+            ("all", &(|_: f64| true) as &dyn Fn(f64) -> bool),
+            ("dark", &|v: f64| v < c / 2.0),
+            ("bright", &|v: f64| v > c * 2.0),
+        ] {
+            eprintln!("DIAG q={q} {part} new={:.4} neutral={:.4} bare={:.4}", rms(&looked, keep), rms(&plain, keep), rms(&bared, keep));
+        }
+    }
 }

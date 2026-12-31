@@ -1,0 +1,14 @@
+http://www.rawsamples.ch/raws/olympus/RAW_OLYMPUS_C5060WZ.ORF
+http://www.rawsamples.ch/raws/olympus/RAW_OLYMPUS_E-450.ORF
+http://www.rawsamples.ch/raws/olympus/RAW_OLYMPUS_E-M10MARKII.ORF
+http://www.rawsamples.ch/raws/olympus/RAW_OLYMPUS_E-PM1.ORF
+http://www.rawsamples.ch/raws/olympus/RAW_OLYMPUS_E420.ORF
+http://www.rawsamples.ch/raws/olympus/RAW_OLYMPUS_E520.ORF
+http://www.rawsamples.ch/raws/olympus/RAW_OLYMPUS_EM5.ORF
+http://www.rawsamples.ch/raws/olympus/RAW_OLYMPUS_EP2.ORF
+http://www.rawsamples.ch/raws/olympus/RAW_OLYMPUS_EPL3.ORF
+http://www.rawsamples.ch/raws/olympus/RAW_OLYMPUS_XZ1.ORF
+http://www.rawsamples.ch/raws/olympus/c8080/RAW_OLYMPUS_C8080.ORF
+http://www.rawsamples.ch/raws/olympus/e20/RAW_OLYMPUS_E20.ORF
+http://www.rawsamples.ch/raws/olympus/e410/RAW_OLYMPUS_E410.ORF
+http://www.rawsamples.ch/raws/olympus/e510/RAW_OLYMPUS_E510.ORF

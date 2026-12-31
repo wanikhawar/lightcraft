@@ -1,0 +1,14 @@
+http://www.rawsamples.ch/raws/fuji/RAW_FUIJI_X-E2.RAF
+http://www.rawsamples.ch/raws/fuji/RAW_FUJIFILM_HS20EXR.RAF
+http://www.rawsamples.ch/raws/fuji/RAW_FUJI_F600XR.RAF
+http://www.rawsamples.ch/raws/fuji/RAW_FUJI_FINEPIX_S200EXR.RAF
+http://www.rawsamples.ch/raws/fuji/RAW_FUJI_FINPIX_F900EXR.RAF
+http://www.rawsamples.ch/raws/fuji/RAW_FUJI_X-A2.RAF
+http://www.rawsamples.ch/raws/fuji/RAW_FUJI_X-T10.RAF
+http://www.rawsamples.ch/raws/fuji/RAW_FUJI_X20.RAF
+http://www.rawsamples.ch/raws/fuji/RAW_FUJI_XQ1.RAF
+http://www.rawsamples.ch/raws/fuji/e900/RAW_FUJI_E900.RAF
+http://www.rawsamples.ch/raws/fuji/s2pro/RAW_FUJI_S2PRO.RAF
+http://www.rawsamples.ch/raws/fuji/s5000/RAW_FUJI_S5000.RAF
+http://www.rawsamples.ch/raws/fuji/s5pro/RAW_FUJI_S5PRO_V106.RAF
+http://www.rawsamples.ch/raws/fuji/s9500/RAW_FUJI_S9500_SRGB.RAF

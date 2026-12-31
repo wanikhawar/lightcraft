@@ -1,0 +1,14 @@
+http://www.rawsamples.ch/raws/pentax/RAW_PENTAX_K-3-II.PEF
+http://www.rawsamples.ch/raws/pentax/RAW_PENTAX_K-7.PEF
+http://www.rawsamples.ch/raws/pentax/RAW_PENTAX_K-S1.PEF
+http://www.rawsamples.ch/raws/pentax/RAW_PENTAX_K-m.PEF
+http://www.rawsamples.ch/raws/pentax/RAW_PENTAX_K100.PEF
+http://www.rawsamples.ch/raws/pentax/RAW_PENTAX_K5.PEF
+http://www.rawsamples.ch/raws/pentax/RAW_PENTAX_K5IIS.PEF
+http://www.rawsamples.ch/raws/pentax/RAW_PENTAX_STAR_DL2.PEF
+http://www.rawsamples.ch/raws/pentax/RAW_PENTAX_STAR_DS.PEF
+http://www.rawsamples.ch/raws/pentax/k100dsuper/RAW_PENTAX_K100DSUPER.PEF
+http://www.rawsamples.ch/raws/pentax/k10d/RAW_PENTAX_K10D_SRGB.PEF
+http://www.rawsamples.ch/raws/pentax/k200d/RAW_PENTAX_K200D.PEF
+http://www.rawsamples.ch/raws/pentax/k20d/RAW_PENTAX_K20D.PEF
+http://www.rawsamples.ch/raws/pentax/star_d/RAW_PENTAX_STARISTD_SRGB.PEF
