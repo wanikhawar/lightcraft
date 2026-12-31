@@ -99,6 +99,12 @@ pub(super) fn collect_pairs(sensor: &Rgb32f, reference: &Rgb32f, min_chroma: f32
         colour += usize::from(max - min > min_chroma);
         pairs.push((input.map(f64::from), output.map(f64::from)));
     }
+    eprintln!(
+        "[diag] collect edge={edge_limit:?} min_chroma={min_chroma} pairs={} colour={colour} bright={} rank={:.3}",
+        pairs.len(),
+        bright.len(),
+        rank_correlation(&pairs)
+    );
     (pairs.len() >= 256 && colour >= pairs.len() / 20).then_some((pairs, bright))
 }
 
@@ -673,7 +679,9 @@ fn fit_pairs_on(
         return fit(matrix, vec![table]);
     }
     let policy = highlights.policy;
-    let (matrix, least_squares) = matrix_fits(&pairs, policy)?;
+    let fits = matrix_fits(&pairs, policy);
+    eprintln!("[diag] full matrix {:?}", fits.as_ref().map(|f| f.0.0));
+    let (matrix, least_squares) = fits?;
     let per_photo = |m| fit(m, vec![fit_hue_sat(&pairs, &m), None]);
     // Keep the accepted attempt and its ordinary tone, highlights and held-out gates.
     let ridge = per_photo(matrix)?;

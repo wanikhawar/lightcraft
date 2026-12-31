@@ -173,7 +173,15 @@ pub(super) fn fit_tone(pairs: Vec<(f64, f64)>) -> Option<CameraTone> {
         let mid = a + (b - a) / 2;
         *knot = [*xs.get(mid)? as f32, *ys.get(mid)? as f32];
     }
-    if knots[31][0] < knots[0][0] * MIN_TONE_RANGE {
+    let limit = std::env::var("DIAG_RANGE").ok().and_then(|v| v.parse().ok()).unwrap_or(MIN_TONE_RANGE);
+    let refused = knots[31][0] < knots[0][0] * limit;
+    eprintln!(
+        "[diag] quantile n={} scene range {:.4} jpeg range {:.4} limit {limit} refused={refused}",
+        pairs.len(),
+        knots[31][0] / knots[0][0],
+        knots[31][1] / knots[0][1]
+    );
+    if refused {
         return None;
     }
     CameraTone::new(limit_elasticity(knots, &pairs)?)
@@ -315,7 +323,15 @@ pub(super) fn fit_tone_conditional(mut pairs: Vec<(f64, f64)>) -> Option<CameraT
         let mut ys: Vec<_> = bin.iter().map(|p| p.1).collect();
         *knot = [median(&mut xs)? as f32, median(&mut ys)? as f32];
     }
-    if knots[31][0] < knots[0][0] * MIN_TONE_RANGE {
+    let limit = std::env::var("DIAG_RANGE").ok().and_then(|v| v.parse().ok()).unwrap_or(MIN_TONE_RANGE);
+    let refused = knots[31][0] < knots[0][0] * limit;
+    eprintln!(
+        "[diag] conditional n={} scene range {:.4} jpeg range {:.4} limit {limit} refused={refused}",
+        pairs.len(),
+        knots[31][0] / knots[0][0],
+        knots[31][1] / knots[0][1]
+    );
+    if refused {
         return None;
     }
     // Pool adjacent violating bins (isotonic regression): no reversals or arbitrary polynomial.
