@@ -1,7 +1,7 @@
 name: Scratch 7557 before and after
 on:
   push:
-    branches: [scratch/eval-7557]
+    branches: [scratch/compare-7557]
 permissions:
   contents: read
 env:
