@@ -133,6 +133,8 @@ checks = [
 ]
 if "--baseline-only" in sys.argv:
     checks = checks[:1]
+elif "--desktop-only" in sys.argv:
+    checks = checks[:2]
 failed = []
 for label, check in checks:
     try:
