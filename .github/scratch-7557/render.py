@@ -1,3 +1,5 @@
+import ctypes
+from ctypes import wintypes
 import hashlib
 import json
 import os
@@ -10,7 +12,7 @@ import sys
 import tempfile
 import time
 
-from PIL import Image
+from PIL import Image, ImageGrab
 
 NAMES = ["IMG_3899", "IMG_3900", "IMG_3932", "IMG_3933"]
 SAMPLES = Path("samples").resolve()
@@ -60,6 +62,49 @@ def sample_colour(path, image_rect=None, scale=1):
         }
 
 
+def window_handle(process):
+    win = ctypes.windll.user32
+    windows = []
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    @callback_type
+    def find(hwnd, _):
+        pid = wintypes.DWORD()
+        win.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == process.pid and win.IsWindowVisible(hwnd):
+            rect = wintypes.RECT()
+            if win.GetClientRect(hwnd, ctypes.byref(rect)) and rect.right > 500 and rect.bottom > 300:
+                windows.append(hwnd)
+        return True
+
+    win.EnumWindows(find, 0)
+    return next(iter(windows), None)
+
+
+def desktop_screenshot(hwnd, path):
+    win = ctypes.windll.user32
+    bounds = wintypes.RECT()
+    origin = wintypes.POINT()
+    if not win.GetClientRect(hwnd, ctypes.byref(bounds)) or not win.ClientToScreen(hwnd, ctypes.byref(origin)):
+        raise RuntimeError("Cannot locate the desktop window's client area")
+    ImageGrab.grab(
+        bbox=(origin.x, origin.y, origin.x + bounds.right, origin.y + bounds.bottom),
+        all_screens=True,
+    ).save(path)
+
+
+def accessibility_children(hwnd):
+    script = (
+        "Add-Type -AssemblyName UIAutomationClient; "
+        f"$node = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]{hwnd}); "
+        "$children = $node.FindAll([Windows.Automation.TreeScope]::Children, "
+        "[Windows.Automation.Condition]::TrueCondition); $children.Count"
+    )
+    result = subprocess.run(["pwsh", "-NoProfile", "-Command", script],
+                            capture_output=True, text=True, timeout=15, check=True)
+    return result.stdout.strip()
+
+
 def native(exe, label):
     with tempfile.TemporaryDirectory(prefix="lightcraft-7557-") as tmp:
         root = Path(tmp)
@@ -67,7 +112,7 @@ def native(exe, label):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        env = os.environ | {"LIGHTCRAFT_CONFIG_DIR": str(root / "prefs"), "LIGHTCRAFT_GPU_BACKEND": "glow"}
+        env = os.environ | {"LIGHTCRAFT_CONFIG_DIR": str(root / "prefs"), "LIGHTCRAFT_GPU_BACKEND": "dx12"}
         with log_path.open("wb") as log:
             process = subprocess.Popen(
                 [str(exe.resolve()), "--library", str(root / "library"), "--no-demo",
@@ -96,13 +141,25 @@ def native(exe, label):
 
                     state = wait_for(port, process, finished)
                     screenshot = root / (name + ".png")
-                    call(port, "ui.screenshot", path=str(screenshot))
-                    log_text = log_path.read_text(errors="replace")
-                    capture = "headless fallback" if "rendering headlessly" in log_text.lower() else "native"
-                    call(port, "ui.widgets")
+                    call(port, "ui.screenshot", path=str(screenshot), headless=True)
                     row = sample_colour(screenshot, state["imageRect"], state["pixelsPerPoint"])
+                    hwnd = window_handle(process)
+                    desktop, a11y = None, None
+                    if hwnd:
+                        try:
+                            a11y = accessibility_children(hwnd)
+                        except (OSError, subprocess.SubprocessError) as error:
+                            print(f"UI Automation query failed: {error}", flush=True)
+                        try:
+                            screen_path = screenshot.with_name(name + "-desktop.png")
+                            desktop_screenshot(hwnd, screen_path)
+                            desktop = sample_colour(screen_path, state["imageRect"], state["pixelsPerPoint"])
+                        except (OSError, RuntimeError) as error:
+                            print(f"Desktop capture failed: {error}", flush=True)
                     print(json.dumps({"test": label, "file": name, "loupe": state["loupe"]["source"],
-                                      "capture": capture, "gpu": state["perf"].get("gpu"), "main_on_gpu": state["perf"].get("mainOnGpu"),
+                                      "capture": "headless from live app", "desktop": desktop,
+                                      "accessibility_children": a11y, "gpu": state["perf"].get("gpu"),
+                                      "main_on_gpu": state["perf"].get("mainOnGpu"),
                                       **row}), flush=True)
             finally:
                 if process.poll() is None:
@@ -121,6 +178,7 @@ def cli():
             print(json.dumps({"test": "main-cli", "file": source.stem, **sample_colour(output)}), flush=True)
 
 
+ctypes.windll.user32.SetProcessDPIAware()
 print(platform.platform(), os.environ["TESTED_SHA"], flush=True)
 for path in FILES:
     print(path.name, path.stat().st_size, hashlib.file_digest(path.open("rb"), "sha256").hexdigest(), flush=True)
