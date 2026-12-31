@@ -19,7 +19,7 @@ impl ToneFit {
         match self {
             ToneFit::Quantile => fit_tone(pairs),
             ToneFit::ConditionalMedian => fit_tone_conditional(pairs),
-            ToneFit::Narrow => fit_tone_narrow(pairs),
+            ToneFit::Narrow => fit_tone_narrow(pairs).filter(|_| false),
         }
     }
 }
