@@ -131,6 +131,8 @@ checks = [
     ("main desktop", lambda: native(Path("source/target/debug/lightcraft.exe"), "main-desktop")),
     ("main CLI", cli),
 ]
+if "--baseline-only" in sys.argv:
+    checks = checks[:1]
 failed = []
 for label, check in checks:
     try:
