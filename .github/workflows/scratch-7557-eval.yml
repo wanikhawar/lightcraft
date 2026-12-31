@@ -1,0 +1,20 @@
+name: Scratch 7557 sample host probe
+on:
+  push:
+    branches: [scratch/eval-7557]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          for ext in CR2 NEF ARW RAF; do
+            u=$(grep -oE "https://raw.pixls.us[^\"]+\.$ext" xtask/src/raw_samples.rs | head -1)
+            curl -sL -m 40 -o /dev/null -w "$ext %{http_code} %{size_download} bytes %{time_total}s %{errormsg}\n" "$u" || true
+          done
+          curl -sL -m 20 -o /dev/null -w "archive.org %{http_code} %{errormsg}\n" "https://web.archive.org/web/2026/https://raw.pixls.us/" || true
