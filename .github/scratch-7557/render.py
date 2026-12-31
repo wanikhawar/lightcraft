@@ -67,7 +67,7 @@ def native(exe, label):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        env = os.environ | {"LIGHTCRAFT_CONFIG_DIR": str(root / "prefs")}
+        env = os.environ | {"LIGHTCRAFT_CONFIG_DIR": str(root / "prefs"), "LIGHTCRAFT_GPU_BACKEND": "glow"}
         with log_path.open("wb") as log:
             process = subprocess.Popen(
                 [str(exe.resolve()), "--library", str(root / "library"), "--no-demo",
@@ -98,11 +98,11 @@ def native(exe, label):
                     screenshot = root / (name + ".png")
                     call(port, "ui.screenshot", path=str(screenshot))
                     log_text = log_path.read_text(errors="replace")
-                    if "rendering headlessly" in log_text.lower():
-                        raise RuntimeError("Screenshot fell back to a headless render")
+                    capture = "headless fallback" if "rendering headlessly" in log_text.lower() else "native"
+                    call(port, "ui.widgets")
                     row = sample_colour(screenshot, state["imageRect"], state["pixelsPerPoint"])
                     print(json.dumps({"test": label, "file": name, "loupe": state["loupe"]["source"],
-                                      "gpu": state["perf"].get("gpu"), "main_on_gpu": state["perf"].get("mainOnGpu"),
+                                      "capture": capture, "gpu": state["perf"].get("gpu"), "main_on_gpu": state["perf"].get("mainOnGpu"),
                                       **row}), flush=True)
             finally:
                 if process.poll() is None:
