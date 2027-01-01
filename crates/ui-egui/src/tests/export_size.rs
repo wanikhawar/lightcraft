@@ -156,10 +156,12 @@ fn a_reconnected_original_gets_its_size() {
 #[test]
 fn a_downloaded_original_gets_its_size() {
     let dir = std::env::temp_dir().join(format!("lc-export-cloud-{}", std::process::id()));
-    // (both there from the start: a file that turns up would start the estimate over)
-    let (mut h, _) = two_originals(&dir, &["one.jpg", "two.jpg"], |file| file.with_extension("cloud").is_file());
+    // (online only before the grid opens: it would load originals this small whole, and an export reads no file then)
+    std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("one.cloud"), []).unwrap();
     std::fs::write(dir.join("two.cloud"), []).unwrap();
+    // (both there from the start: a file that turns up would start the estimate over)
+    let (mut h, _) = two_originals(&dir, &["one.jpg", "two.jpg"], |file| file.with_extension("cloud").is_file());
     let measured = |h: &Headless| h.app.export_size.shown().and_then(|size| size.as_ref().ok()).map(|size| size.sampled);
     assert!(h.step_until(T, |h| h.app.export_size.shown().is_some_and(Result::is_err)), "online only, no size");
     std::fs::remove_file(dir.join("one.cloud")).unwrap();
