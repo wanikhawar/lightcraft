@@ -220,7 +220,9 @@ fn render_rows(kind: Kind, seed: u32, w: usize, h: usize, parallel: bool) -> Rgb
     }
     let aspect = w as f32 / h as f32;
     let p = P { seed, aspect };
-    let ss = if w * h <= 300_000 { 2 } else { 1 };
+    // (four samples a pixel smooth a small picture's edges; a coverage build, where a sample takes several times as long,
+    // does without)
+    let ss = if w * h <= 300_000 && !cfg!(coverage) { 2 } else { 1 };
     let to2020 = SRGB.to_space(&REC2020).to_f32();
     let paint = |(y, row): (usize, &mut [[f32; 3]])| {
         for (xi, px) in row.iter_mut().enumerate() {
@@ -241,7 +243,11 @@ fn render_rows(kind: Kind, seed: u32, w: usize, h: usize, parallel: bool) -> Rgb
             ];
         }
     };
-    if parallel {
+    // In a coverage build every thread counts into the same counters, for each noise sample of each pixel, and threads that
+    // paint at once slow each other down to less than one alone: one photo at a time, on one thread.
+    static PAINTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _painting = cfg!(coverage).then(|| PAINTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    if parallel && !cfg!(coverage) {
         img.data.par_chunks_mut(w).enumerate().for_each(paint);
     } else {
         img.data.chunks_mut(w).enumerate().for_each(paint);
