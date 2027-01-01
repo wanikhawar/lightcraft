@@ -241,7 +241,9 @@ fn render_rows(kind: Kind, seed: u32, w: usize, h: usize, parallel: bool) -> Rgb
             ];
         }
     };
-    if parallel {
+    // In a coverage build every thread counts into the same counters, for each noise sample of each pixel: four threads
+    // took twice as long as one, and eight times the CPU.
+    if parallel && !cfg!(coverage) {
         img.data.par_chunks_mut(w).enumerate().for_each(paint);
     } else {
         img.data.chunks_mut(w).enumerate().for_each(paint);
