@@ -241,8 +241,10 @@ fn render_rows(kind: Kind, seed: u32, w: usize, h: usize, parallel: bool) -> Rgb
             ];
         }
     };
-    // In a coverage build every thread counts into the same counters, for each noise sample of each pixel: four threads
-    // took twice as long as one, and eight times the CPU.
+    // In a coverage build every thread counts into the same counters, for each noise sample of each pixel, and threads that
+    // paint at once slow each other down to less than one alone: one photo at a time, on one thread.
+    static PAINTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _painting = cfg!(coverage).then(|| PAINTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
     if parallel && !cfg!(coverage) {
         img.data.par_chunks_mut(w).enumerate().for_each(paint);
     } else {
